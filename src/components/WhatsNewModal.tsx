@@ -2,7 +2,8 @@ import { useEffect } from 'react';
 import { X, Sparkles } from 'lucide-react';
 import { useT } from '../hooks/useT';
 import { useEscapeClose } from '../hooks/useEscapeClose';
-import { RELEASE_NOTES, latestReleaseId, setLastSeenReleaseId } from '../i18n/releaseNotes';
+import { RELEASE_NOTES } from '../i18n/releaseNotes';
+import { latestReleaseId, setLastSeenReleaseId } from '../i18n/releaseNotesMeta';
 
 interface WhatsNewModalProps {
   onClose: () => void;

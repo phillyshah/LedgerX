@@ -1,9 +1,9 @@
 import { pdfFirstPageToJpeg } from './pdfToImage';
+import { userFunctionHeaders } from './supabase';
 import { todayDateString } from './dateUtils';
 import { forceOcrYear } from './ocrYearFix';
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
-const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
 const SCAN_TIMEOUT_MS = 30_000;
 
@@ -69,10 +69,7 @@ export async function scanReceipt(imageFile: File): Promise<ReceiptData> {
   try {
     const response = await fetch(`${SUPABASE_URL}/functions/v1/extract-receipt`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-      },
+      headers: await userFunctionHeaders(),
       // Local date, not UTC — per CLAUDE.md's date rule, this must match the
       // convention used everywhere else or the server-side plausibility check
       // is skewed by up to a day depending on the caller's UTC offset.

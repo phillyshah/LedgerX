@@ -420,7 +420,7 @@ def add_ocr_companion_images(attachments: list, max_pages: int = 1) -> list:
             try:
                 pdf_bytes = base64.b64decode(att["data"])
             except Exception as ex:
-                log(f"  rasterize_pdf: could not decode {att['filename']} ({ex})")
+                log(f"  rasterize_pdf: could not decode an attachment ({type(ex).__name__})")
                 result.append(att)
                 continue
             pages = rasterize_pdf_pages(pdf_bytes, max_pages=max_pages)
@@ -441,7 +441,33 @@ def add_ocr_companion_images(attachments: list, max_pages: int = 1) -> list:
     return result
 
 # ── Edge function call ────────────────────────────────────────────────────────
-def post_to_function(payload: dict) -> bool:
+def top_authentication_results(msg) -> str | None:
+    """The top-most Authentication-Results header, i.e. the one OUR receiving
+    mail server prepended. Headers further down may have been written by the
+    sender and are never forwarded. The edge function additionally pins the
+    header's authserv-id (TRUSTED_AUTHSERV_ID), so a server that adds none
+    cannot be spoofed by a sender-supplied one either.
+    """
+    values = msg.get_all("Authentication-Results") or []
+    if not values:
+        return None
+    return str(values[0])[:2000]
+
+
+def correlation_id(msg_id: str, from_email: str, subject: str) -> str:
+    """Short, content-free handle for log lines (matches nothing on its own)."""
+    import hashlib
+    basis = msg_id or f"{from_email}|{subject}"
+    return hashlib.sha256(basis.encode("utf-8", "replace")).hexdigest()[:12]
+
+
+# Outcomes of a delivery attempt.
+DELIVERED = "delivered"      # 2xx — mark seen
+QUARANTINE = "quarantine"    # terminal 4xx (bad input) — mark seen, never retry
+RETRY = "retry"              # 5xx / 401 / 429 / network — leave unseen
+
+
+def post_to_function(payload: dict) -> str:
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         CONFIG["FUNCTION_URL"],
@@ -452,17 +478,23 @@ def post_to_function(payload: dict) -> bool:
         },
         method="POST",
     )
+    # Response bodies are not logged: they can echo message details.
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            result = json.loads(resp.read())
-            log(f"  → function response: {result}")
-            return True
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            resp.read()
+            log(f"  → HTTP {resp.status}")
+            return DELIVERED
     except urllib.error.HTTPError as e:
-        log(f"  → HTTP {e.code}: {e.read().decode()}")
-        return False
+        log(f"  → HTTP {e.code}")
+        # 401 = secret mismatch (config problem), 408/429 = try later. Any
+        # other 4xx is a message the function will never accept — retrying it
+        # every poll forever just blocks the queue behind it.
+        if 400 <= e.code < 500 and e.code not in (401, 408, 429):
+            return QUARANTINE
+        return RETRY
     except Exception as ex:
-        log(f"  → error calling function: {ex}")
-        return False
+        log(f"  → error calling function: {type(ex).__name__}")
+        return RETRY
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 def main():
@@ -505,10 +537,11 @@ def main():
         m = re.search(r"<([^>]+)>", from_addr)
         from_email = m.group(1).strip() if m else from_addr.strip()
 
-        log(f"Processing: from={from_email!r} subject={subject[:80]!r} msg_id={msg_id!r}")
+        cid = correlation_id(msg_id, from_email, subject)
+        log(f"Processing message cid={cid}")
 
         attachments = extract_attachments(msg)
-        log(f"  Attachments: {[a['filename'] for a in attachments]}")
+        log(f"  Attachments: {len(attachments)}")
 
         body_text, body_html = extract_body(msg)
         log(f"  Body: text={'yes' if body_text else 'no'} html={'yes' if body_html else 'no'}")
@@ -592,12 +625,18 @@ def main():
             "attachments": attachments,
             "body_text": body_text,
             "body_html": body_html,
+            # Lets the edge function require a DMARC/DKIM pass from OUR
+            # receiving server before honouring privileged commands.
+            "auth_results": top_authentication_results(msg),
         }
 
-        success = post_to_function(payload)
-        if success:
+        outcome = post_to_function(payload)
+        if outcome == DELIVERED:
             mark_seen(imap, uid)
             log(f"  Marked as seen.")
+        elif outcome == QUARANTINE:
+            mark_seen(imap, uid)
+            log(f"  Rejected as invalid input — marked seen so it is not retried (cid={cid}).")
         else:
             log(f"  Left as unseen (will retry next poll).")
 

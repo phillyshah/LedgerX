@@ -1,9 +1,9 @@
 import { pdfAllPagesToJpeg } from './pdfToImage';
+import { userFunctionHeaders } from './supabase';
 import { forceOcrYear, OCR_MISREAD_YEAR } from './ocrYearFix';
 import { todayDateString } from './dateUtils';
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
-const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
 const SCAN_TIMEOUT_MS = 60_000;
 
@@ -53,10 +53,7 @@ export async function scanStatement(
   try {
     const response = await fetch(`${SUPABASE_URL}/functions/v1/extract-statement`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-      },
+      headers: await userFunctionHeaders(),
       body: JSON.stringify({ images, periodStart, periodEnd, today: todayDateString() }),
       signal: controller.signal,
     });

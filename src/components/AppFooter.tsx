@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import { useT } from '../hooks/useT';
 import { APP_VERSION } from '../version';
-import { hasUnreadReleases, LAST_SEEN_KEY } from '../i18n/releaseNotes';
+import { hasUnreadReleases, LAST_SEEN_KEY } from '../i18n/releaseNotesMeta';
 
 interface AppFooterProps {
   /** Opens the What's New modal. */

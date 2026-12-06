@@ -31,7 +31,11 @@ export function UserSettings({ onClose }: UserSettingsProps) {
   const [passwordError, setPasswordError] = useState('');
   const [loading, setLoading] = useState(true);
   const [senderRefresh, setSenderRefresh] = useState(0);
-  const { emails: senderEmails, add: addSender, remove: removeSender } = useSenderEmails(senderRefresh);
+  const { emails: senderEmails, add: addSender, remove: removeSender, sendCode, confirmCode } = useSenderEmails(senderRefresh);
+  // Per-address verification UI state: typed code + last result message.
+  const [codeInputs, setCodeInputs] = useState<Record<string, string>>({});
+  const [verifyMsg, setVerifyMsg] = useState<Record<string, { text: string; ok: boolean }>>({});
+  const [verifyBusy, setVerifyBusy] = useState<string | null>(null);
   const [newSenderEmail, setNewSenderEmail] = useState('');
   const [newSenderLabel, setNewSenderLabel] = useState('');
   const [senderAdding, setSenderAdding] = useState(false);
@@ -275,14 +279,83 @@ export function UserSettings({ onClose }: UserSettingsProps) {
               {senderEmails.length > 0 && (
                 <ul className="space-y-1.5 mb-3">
                   {senderEmails.map(se => (
-                    <li key={se.id} className="flex items-center gap-2 text-sm bg-slate-50 rounded-xl px-3 py-2">
-                      <Check className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0" />
-                      <span className="flex-1 font-medium text-slate-700 truncate">{se.email}</span>
-                      {se.label && <span className="text-xs text-slate-400 italic">{se.label}</span>}
-                      <DeleteButton
-                        variant="icon"
-                        onDelete={async () => { await removeSender(se.id); setSenderRefresh(r => r + 1); }}
-                      />
+                    <li key={se.id} className="text-sm bg-slate-50 rounded-xl px-3 py-2">
+                      <div className="flex items-center gap-2">
+                        {se.verified_at
+                          ? <Check className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0" aria-label={t('inbox.senderVerified')} />
+                          : <Mail className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" aria-label={t('inbox.senderUnverified')} />}
+                        <span className="flex-1 font-medium text-slate-700 truncate">{se.email}</span>
+                        {se.label && <span className="text-xs text-slate-400 italic">{se.label}</span>}
+                        {!se.verified_at && (
+                          <span className="text-[11px] font-semibold text-amber-700 bg-amber-100 rounded-full px-2 py-0.5">
+                            {t('inbox.senderUnverified')}
+                          </span>
+                        )}
+                        <DeleteButton
+                          variant="icon"
+                          onDelete={async () => { await removeSender(se.id); setSenderRefresh(r => r + 1); }}
+                        />
+                      </div>
+                      {!se.verified_at && (
+                        <div className="mt-2 space-y-2">
+                          <p className="text-xs text-slate-500">{t('inbox.senderVerifyHelp')}</p>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={verifyBusy === se.id}
+                              onClick={async () => {
+                                setVerifyBusy(se.id);
+                                const r = await sendCode(se.id);
+                                setVerifyBusy(null);
+                                setVerifyMsg(m => ({ ...m, [se.id]: {
+                                  ok: r === 'sent',
+                                  text: r === 'sent' ? t('inbox.senderCodeSent')
+                                    : r === 'too_soon' ? t('inbox.senderCodeTooSoon')
+                                    : t('inbox.senderCodeError'),
+                                } }));
+                              }}
+                              className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50"
+                            >
+                              {se.verification_sent_at ? t('inbox.senderResendCode') : t('inbox.senderSendCode')}
+                            </button>
+                            <input
+                              inputMode="numeric"
+                              autoComplete="one-time-code"
+                              maxLength={6}
+                              value={codeInputs[se.id] ?? ''}
+                              onChange={e => setCodeInputs(c => ({ ...c, [se.id]: e.target.value.replace(/\D/g, '') }))}
+                              placeholder={t('inbox.senderCodePlaceholder')}
+                              aria-label={t('inbox.senderCodePlaceholder')}
+                              className="w-28 px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                            />
+                            <button
+                              type="button"
+                              disabled={verifyBusy === se.id || (codeInputs[se.id] ?? '').length !== 6}
+                              onClick={async () => {
+                                setVerifyBusy(se.id);
+                                const r = await confirmCode(se.id, codeInputs[se.id] ?? '');
+                                setVerifyBusy(null);
+                                const key = r === 'verified' ? 'inbox.senderVerifiedNow'
+                                  : r === 'invalid' ? 'inbox.senderCodeInvalid'
+                                  : r === 'expired' ? 'inbox.senderCodeExpired'
+                                  : r === 'too_many_attempts' ? 'inbox.senderCodeLocked'
+                                  : r === 'taken' ? 'inbox.senderTaken'
+                                  : 'inbox.senderCodeError';
+                                setVerifyMsg(m => ({ ...m, [se.id]: { ok: r === 'verified', text: t(key) } }));
+                                if (r === 'verified') setSenderRefresh(x => x + 1);
+                              }}
+                              className="px-3 py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
+                            >
+                              {t('inbox.senderVerify')}
+                            </button>
+                          </div>
+                          {verifyMsg[se.id] && (
+                            <p className={`text-xs ${verifyMsg[se.id].ok ? 'text-emerald-700' : 'text-red-600'}`} role="status">
+                              {verifyMsg[se.id].text}
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -297,7 +370,12 @@ export function UserSettings({ onClose }: UserSettingsProps) {
                   const err = await addSender(newSenderEmail, newSenderLabel);
                   setSenderAdding(false);
                   if (err) {
-                    setSenderError(err.message.includes('unique') ? t('inbox.senderDuplicate') : err.message);
+                    setSenderError(
+                      err.message.includes('sender_email_taken') ? t('inbox.senderTaken')
+                        : err.message.includes('unique') || err.message.includes('duplicate') ? t('inbox.senderDuplicate')
+                        : err.message.includes('invalid email') ? t('inbox.senderInvalid')
+                        : err.message,
+                    );
                   } else {
                     setNewSenderEmail('');
                     setNewSenderLabel('');

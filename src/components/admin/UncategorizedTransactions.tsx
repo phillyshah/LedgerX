@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import type { Expense } from '../../types/expense';
 import { supabase } from '../../lib/supabase';
 import { AlertCircle, Home, Tag, Check, X, Edit } from 'lucide-react';
 import { EditExpense } from '../EditExpense';
@@ -313,7 +314,7 @@ export function UncategorizedTransactions() {
 
       {fullEditExpense && (
         <EditExpense
-          expense={fullEditExpense as any}
+          expense={fullEditExpense as unknown as Expense}
           onClose={() => setFullEditExpense(null)}
           onSuccess={async () => {
             setFullEditExpense(null);

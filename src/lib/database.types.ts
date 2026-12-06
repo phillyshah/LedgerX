@@ -411,6 +411,9 @@ export interface Database {
           email: string;
           label: string | null;
           created_at: string;
+          verified_at: string | null;
+          verified_via: string | null;
+          verification_sent_at: string | null;
         };
         Insert: {
           id?: string;

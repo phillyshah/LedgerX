@@ -29,7 +29,7 @@ export interface ReleaseNote {
   body: Record<Language, string>;
 }
 
-export const LAST_SEEN_KEY = 'ledgerx:lastSeenReleaseId';
+export { LAST_SEEN_KEY } from './releaseNotesMeta';
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
@@ -1563,32 +1563,8 @@ export const RELEASE_NOTES: ReleaseNote[] = [
   },
 ];
 
-/** Returns the highest (newest) release id, or null if the list is empty. */
-export function latestReleaseId(): string | null {
-  return RELEASE_NOTES[0]?.id ?? null;
-}
-
-/** Reads the last-seen id from localStorage. Safe in SSR / no-storage contexts. */
-export function getLastSeenReleaseId(): string | null {
-  try {
-    return window.localStorage.getItem(LAST_SEEN_KEY);
-  } catch {
-    return null;
-  }
-}
-
-/** Writes the last-seen id. Safe to call when storage is unavailable. */
-export function setLastSeenReleaseId(id: string): void {
-  try {
-    window.localStorage.setItem(LAST_SEEN_KEY, id);
-  } catch {
-    /* no-op */
-  }
-}
-
-/** True when there's at least one release the user hasn't seen yet. */
-export function hasUnreadReleases(): boolean {
-  const latest = latestReleaseId();
-  if (!latest) return false;
-  return getLastSeenReleaseId() !== latest;
-}
+// Read-state helpers live in releaseNotesMeta.ts (re-exported here for
+// existing imports). Remember to bump LATEST_RELEASE_ID there too.
+export {
+  latestReleaseId, getLastSeenReleaseId, setLastSeenReleaseId, hasUnreadReleases,
+} from './releaseNotesMeta';

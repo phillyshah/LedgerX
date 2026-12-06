@@ -7,6 +7,8 @@ import './ocrYearFix.test';
 import './edgeFunctionSync.test';
 import './promptAnchor.test';
 import './statementEmail.test';
+import './securityReview.test';
+import './bundleHygiene.test';
 import { runAll } from './harness';
 
 const { passed, failed } = runAll();

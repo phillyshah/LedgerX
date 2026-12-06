@@ -29,7 +29,15 @@ export interface SenderEmail {
   email: string;
   label: string | null;
   created_at: string;
+  /** Null until the owner proves they receive mail there (security review S3).
+   *  Unverified addresses route nothing. */
+  verified_at: string | null;
+  verification_sent_at: string | null;
 }
+
+export type SenderVerifyResult =
+  | 'sent' | 'already_verified' | 'too_soon' | 'not_found'
+  | 'verified' | 'invalid' | 'expired' | 'too_many_attempts' | 'taken' | 'error';
 
 export function useEmailInbox(refreshKey?: number) {
   const { user } = useAuth();
@@ -117,7 +125,8 @@ export function useSenderEmails(refreshKey?: number) {
     setLoading(true);
     const { data } = await supabase
       .from('user_sender_emails')
-      .select('*')
+      // Explicit columns: the verification-code hash is not readable.
+      .select('id, email, label, created_at, verified_at, verification_sent_at')
       .eq('user_id', user.id)
       .order('created_at', { ascending: true });
     setEmails((data ?? []) as SenderEmail[]);
@@ -145,5 +154,26 @@ export function useSenderEmails(refreshKey?: number) {
     setEmails(prev => prev.filter(e => e.id !== id));
   };
 
-  return { emails, loading, reload: load, add, remove };
+  /** Mails a 6-digit code to the address. */
+  const sendCode = async (id: string): Promise<SenderVerifyResult> => {
+    const { data, error } = await supabase.functions.invoke('sender-email-verification', { body: { id } });
+    if (error) {
+      // 429 = asked again within a minute.
+      const status = (error as { context?: { status?: number } }).context?.status;
+      return status === 429 ? 'too_soon' : 'error';
+    }
+    await load();
+    return ((data as { status?: SenderVerifyResult } | null)?.status) ?? 'error';
+  };
+
+  /** Checks the code the user typed. */
+  const confirmCode = async (id: string, code: string): Promise<SenderVerifyResult> => {
+    const { data, error } = await supabase.rpc('confirm_sender_email' as never, { p_id: id, p_code: code } as never);
+    if (error) return 'error';
+    const result = data as unknown as SenderVerifyResult;
+    if (result === 'verified') await load();
+    return result;
+  };
+
+  return { emails, loading, reload: load, add, remove, sendCode, confirmCode };
 }

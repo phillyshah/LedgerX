@@ -14,6 +14,12 @@ Deno.serve(async (req: Request) => {
       headers: corsHeaders,
     });
   }
+  if (req.method !== "POST") {
+    return new Response(JSON.stringify({ error: "method not allowed" }), {
+      status: 405,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
 
   try {
     const supabaseClient = createClient(
@@ -94,6 +100,8 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    // Audit trail: one structured line per privileged action, no secrets.
+    console.log(JSON.stringify({ audit: "admin-change-password", actor: user.id, target: user_id, at: new Date().toISOString() }));
     return new Response(
       JSON.stringify({ success: true }),
       {

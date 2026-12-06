@@ -1,5 +1,9 @@
+import { useEffect, useSyncExternalStore } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { dictionaries, localeMap, type Language } from '../i18n';
+import {
+  dictionariesRevision, englishDictionary, getDictionary, loadDictionary,
+  localeMap, subscribeDictionaries, type Language,
+} from '../i18n';
 
 /**
  * Translation hook. Returns:
@@ -8,12 +12,18 @@ import { dictionaries, localeMap, type Language } from '../i18n';
  *    still visible without crashing. Supports `{name}` interpolation.
  *  - language — current Language code ('en' | 'pt-BR').
  *  - locale — BCP-47 string for Intl (e.g. 'pt-BR').
+ *
+ * Non-English dictionaries load on demand. Until one arrives the English
+ * text is shown, and every mounted component re-renders once it lands.
  */
 export function useT() {
   const { preferredLanguage } = useAuth();
   const language: Language = preferredLanguage;
-  const dict = dictionaries[language] ?? dictionaries.en;
-  const fallback = dictionaries.en;
+  useSyncExternalStore(subscribeDictionaries, dictionariesRevision);
+  useEffect(() => { void loadDictionary(language); }, [language]);
+
+  const dict = getDictionary(language);
+  const fallback = englishDictionary();
 
   const t = (key: string, params?: Record<string, string | number>): string => {
     let value = dict[key] ?? fallback[key] ?? key;
