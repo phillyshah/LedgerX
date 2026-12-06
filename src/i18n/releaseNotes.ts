@@ -33,6 +33,19 @@ export { LAST_SEEN_KEY } from './releaseNotesMeta';
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    id: 'v13.25',
+    version: 'v13.25',
+    date: '2026-12-06',
+    title: {
+      'en': 'Faster sign-in and safer email forwarding',
+      'pt-BR': 'Entrada mais rápida e encaminhamento de e-mail mais seguro',
+    },
+    body: {
+      'en': "The sign-in page now loads about four times less data, so the app opens noticeably faster, especially on a phone. Lists load less behind the scenes too. Forwarding addresses now need a quick one-time check: in Settings, under Email Forwarding, click \u201cEmail me a code\u201d next to an address and type in the 6-digit code we send there. This proves the address is really yours, so nobody else can register it and see what you forward. Addresses you already had keep working. We also tightened who can see receipts and photos behind the scenes, so each person only sees what their role allows.",
+      'pt-BR': 'A página de entrada agora carrega cerca de quatro vezes menos dados, então o aplicativo abre bem mais rápido, principalmente no celular. As listas também carregam menos coisas nos bastidores. Os endereços de encaminhamento agora precisam de uma verificação rápida, feita uma única vez: em Configurações, na parte de Encaminhamento por E-mail, clique em \u201cEnviar código por e-mail\u201d ao lado do endereço e digite o código de 6 dígitos que enviamos para ele. Isso comprova que o endereço é mesmo seu, para que ninguém mais consiga cadastrá-lo e ver o que você encaminha. Os endereços que você já tinha continuam funcionando. Também reforçamos quem pode ver recibos e fotos nos bastidores, para que cada pessoa veja apenas o que a sua função permite.',
+    },
+  },
+  {
     id: 'v13.24',
     version: 'v13.24',
     date: '2026-11-16',

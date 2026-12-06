@@ -253,9 +253,12 @@ Antes que o e-mail encaminhado apareça na sua caixa, você precisa informar ao 
 1. Abra **Configurações** pelo menu suspenso do avatar no canto superior direito do Painel.
 2. Role até **Encaminhamento por E-mail**.
 3. Digite o endereço de e-mail a partir do qual você encaminhará (ex.: `voce@gmail.com`), opcionalmente nomeie ("Pessoal", "Trabalho") e clique em **Adicionar endereço**.
-4. Repita para outros endereços que você possa usar.
+4. **Verifique o endereço.** O novo endereço aparece como **Não verificado**. Clique em **Enviar código por e-mail**, abra essa caixa de entrada e digite o código de 6 dígitos no campo ao lado do endereço; depois clique em **Verificar**. O código vale por 30 minutos; se expirar, clique em **Enviar novo código**.
+5. Repita para outros endereços que você possa usar.
 
-E-mails de endereços não cadastrados são silenciosamente ignorados — apenas os endereços que você adicionou aparecem na sua caixa.
+E-mails de endereços não cadastrados ou não verificados são silenciosamente ignorados — só aparecem na sua caixa os endereços que você adicionou *e verificou*. A verificação comprova que o endereço é mesmo seu, para que ninguém consiga cadastrar o seu endereço e ler o que você encaminha. Um endereço só pode ser verificado em uma conta. Endereços configurados antes da verificação existir continuam funcionando sem código, a menos que duas contas tenham cadastrado o mesmo endereço — nesse caso cada dono vê **Não verificado** e precisa verificar de novo.
+
+Os e-mails encaminhados também passam pela autenticação padrão do remetente (DMARC/DKIM) antes de serem aceitos, então uma mensagem que apenas *finge* vir do seu endereço é ignorada.
 
 ### Encaminhando um recibo ou nota fiscal
 

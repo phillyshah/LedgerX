@@ -7,7 +7,7 @@
 // fails the build if they drift. Bump it whenever you add a release note.
 
 export const LAST_SEEN_KEY = 'ledgerx:lastSeenReleaseId';
-export const LATEST_RELEASE_ID = 'v13.24';
+export const LATEST_RELEASE_ID = 'v13.25';
 
 /** Returns the highest (newest) release id. */
 export function latestReleaseId(): string | null {
