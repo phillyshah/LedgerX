@@ -17,7 +17,7 @@ interface UncategorizedExpense {
   currency: string;
   category: string | null;
   notes: string | null;
-  transcript: string | null;
+  transcript?: string | null;
   image_path: string | null;
   image_mime: string | null;
   image_width: number | null;

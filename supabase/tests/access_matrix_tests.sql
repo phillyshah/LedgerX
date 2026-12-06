@@ -243,3 +243,30 @@ BEGIN
   ok := consume_ocr_quota('20000000-0000-0000-0000-000000000003', 'statement', 3);
   PERFORM pg_temp.eq('quota is per kind', ok::int, 1);
 END $$;
+
+-- ── F3: reconciliation candidates drop expenses claimed by other statements ──
+INSERT INTO credit_card_statements (id, uploaded_by, card_label, file_path, status) VALUES
+  ('50000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000001', 'Card A', 'statements/a.csv', 'ready'),
+  ('50000000-0000-0000-0000-000000000002', '20000000-0000-0000-0000-000000000001', 'Card B', 'statements/b.csv', 'ready');
+INSERT INTO statement_line_items (statement_id, line_date, description, amount, matched_expense_id) VALUES
+  ('50000000-0000-0000-0000-000000000001', '2026-11-01', 'ACME', 10, '30000000-0000-0000-0000-000000000001'),
+  ('50000000-0000-0000-0000-000000000002', '2026-11-02', 'ACME', 10, '30000000-0000-0000-0000-000000000002');
+
+DO $$
+DECLARE
+  adm uuid := '20000000-0000-0000-0000-000000000001';
+  q   text := 'select count(*) from list_reconciliation_candidates(''50000000-0000-0000-0000-000000000001'') ';
+BEGIN
+  PERFORM pg_temp.eq('candidates keep an expense matched on THIS statement',
+    pg_temp.seen(adm, q || 'where id = ''30000000-0000-0000-0000-000000000001'''), 1);
+  PERFORM pg_temp.eq('candidates drop an expense claimed by ANOTHER statement',
+    pg_temp.seen(adm, q || 'where id = ''30000000-0000-0000-0000-000000000002'''), 0);
+  PERFORM pg_temp.eq('unclaimed expenses remain candidates',
+    pg_temp.seen(adm, q || 'where id = ''30000000-0000-0000-0000-000000000003'''), 1);
+  PERFORM pg_temp.eq('candidates no longer ship OCR transcripts',
+    pg_temp.seen(adm, q || 'where transcript is not null'), 0);
+  PERFORM pg_temp.eq('anon cannot call the candidates RPC',
+    (SELECT has_function_privilege('anon', 'list_reconciliation_candidates(uuid)', 'execute'))::int, 0);
+END $$;
+
+DELETE FROM credit_card_statements WHERE id::text LIKE '50000000-%';

@@ -60,7 +60,7 @@ export function Dashboard() {
   // household admins use AdminLayout (which calls useExpenses without
   // ownOnly) and are routed elsewhere by App.tsx, so they aren't affected.
   const { expenses, households, loading, reloadExpenses } = useExpenses(undefined, { ownOnly: true });
-  const { invoices, loading: invoicesLoading, reloadInvoices } = useInvoices();
+  const { invoices, loading: invoicesLoading, reloadInvoices } = useInvoices(undefined, { enabled: isContractor });
   const { estimates, loading: estimatesLoading, reloadEstimates } = useEstimates();
   // Single hook instance feeds both the section's badge count and the
   // panel's card list. Discarding or accepting an item updates `items`,

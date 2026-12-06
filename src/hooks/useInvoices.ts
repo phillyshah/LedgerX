@@ -8,7 +8,11 @@ interface Household {
   name: string;
 }
 
-export function useInvoices(refreshKey?: number) {
+/**
+ * `enabled: false` skips every query — the regular-user dashboard never shows
+ * invoices, so only contractors pay for this fetch.
+ */
+export function useInvoices(refreshKey?: number, { enabled = true }: { enabled?: boolean } = {}) {
   const { user } = useAuth();
   const [invoices, setInvoices] = useState<ContractorInvoice[]>([]);
   const [households, setHouseholds] = useState<Household[]>([]);
@@ -16,6 +20,7 @@ export function useInvoices(refreshKey?: number) {
 
   const loadInvoices = useCallback(async () => {
     if (!user) return;
+    if (!enabled) { setLoading(false); return; }
     setLoading(true);
 
     // Load households the contractor is a member of, their own invoices, and
@@ -25,6 +30,7 @@ export function useInvoices(refreshKey?: number) {
       supabase
         .from('contractor_invoices')
         .select('id, invoice_number, created_by, household_id, category_id, amount, currency, description, service_date_start, service_date_end, status, admin_notes, image_path, image_mime, image_width, image_height, created_at, updated_at, paid_at, payment_method, payment_method_note')
+        .eq('created_by', user.id)
         .order('created_at', { ascending: false }),
       supabase.from('categories').select('id, name'),
     ]);
@@ -52,7 +58,7 @@ export function useInvoices(refreshKey?: number) {
     }
 
     setLoading(false);
-  }, [user]);
+  }, [user, enabled]);
 
   useEffect(() => {
     loadInvoices();

@@ -50,7 +50,7 @@ export function useEmailInbox(refreshKey?: number) {
     setLoading(true);
     const { data, error } = await supabase
       .from('email_inbox')
-      .select('*')
+      .select('id, user_id, from_email, subject, received_at, attachment_paths, kind, prefilled, status, created_at')
       .eq('user_id', user.id)
       .eq('status', 'pending')
       .order('received_at', { ascending: false });

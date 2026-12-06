@@ -101,7 +101,8 @@ export function StatementReconcile({ statementId, cardLabel, scopedHouseholdName
     setLoading(true);
     const [{ data: items }, { data: allMatched }] = await Promise.all([
       supabase.from('statement_line_items').select('*').eq('statement_id', statementId).order('line_date'),
-      supabase.from('statement_line_items').select('statement_id, matched_expense_id').not('matched_expense_id', 'is', null),
+      // Belt-and-braces: the candidates RPC already drops these server-side.
+      supabase.from('statement_line_items').select('statement_id, matched_expense_id').not('matched_expense_id', 'is', null).neq('statement_id', statementId),
     ]);
 
     const lis = (items ?? []) as StatementLineItem[];

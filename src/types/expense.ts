@@ -6,7 +6,8 @@ export interface Expense {
   currency: string;
   category: string | null;
   notes: string | null;
-  transcript: string | null;
+  /** Omitted by list queries (useExpenses); EditExpense fetches it by id. */
+  transcript?: string | null;
   household_id: string | null;
   household_name?: string;
   image_path: string | null;
