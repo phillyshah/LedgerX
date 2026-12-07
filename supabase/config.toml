@@ -33,3 +33,10 @@ verify_jwt = false
 # verification must be off — same handshake as email-command.
 [functions.statement-email]
 verify_jwt = false
+
+# The IMAP poller authenticates with the shared INBOUND_EMAIL_SECRET, which is
+# not a JWT. With verify_jwt on, the gateway 401s every handoff before the
+# function's own (constant-time) secret check runs — which silently stopped
+# all forwarded mail from Nov 21 to Dec 2026.
+[functions.inbound-email]
+verify_jwt = false
