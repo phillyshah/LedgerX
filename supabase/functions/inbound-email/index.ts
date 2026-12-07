@@ -423,7 +423,11 @@ function timingSafeEqual(a: string, b: string): boolean {
 // require that OUR receiving mail server vouched for the sender: the poller
 // forwards the top-most Authentication-Results header, and we only believe
 // one stamped with an authserv-id listed in TRUSTED_AUTHSERV_ID (comma-
-// separated, e.g. "mx.hostinger.com"). Any header a sender wrote themselves
+// separated). An entry starting with "." matches any host under that domain:
+// Hostinger stamps each message with whichever inbound node took it
+// (fr-int-smtpin31.hostinger.io, de-fra-smtpin3.hostinger.io, ...), so
+// production uses ".hostinger.io". That's safe because we only ever read the
+// TOP header, which Hostinger itself prepends. Any header a sender wrote themselves
 // sits BELOW ours and carries a different authserv-id, so it can't pass.
 // Pass = DMARC pass, or DKIM pass with a signing domain aligned to the From
 // domain. Unset TRUSTED_AUTHSERV_ID means nothing is trusted (fail closed).
@@ -434,7 +438,9 @@ export function senderAuthenticated(authResults: unknown, sender: string): boole
   if (!trusted.length) return false;
   const header = authResults.replace(/\r?\n[ \t]+/g, " ").trim();
   const servId = header.split(";")[0].trim().split(/\s+/)[0].toLowerCase();
-  if (!trusted.includes(servId)) return false;
+  const isTrusted = trusted.some((t) =>
+    t.startsWith(".") ? servId.endsWith(t) && servId.length > t.length : servId === t);
+  if (!isTrusted) return false;
 
   const fromDomain = (sender.split("@")[1] ?? "").toLowerCase();
   if (!fromDomain) return false;

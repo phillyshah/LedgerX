@@ -6,7 +6,15 @@ substantial session.
 
 ## Current state
 
-- **Version `v13.25`** (`src/version.ts` / `package.json`).
+- **Version `v13.26`** (`src/version.ts` / `package.json`).
+- **v13.26 — `TRUSTED_AUTHSERV_ID` accepts a domain suffix.** Hostinger stamps
+  each message with whichever inbound node took it (`fr-int-smtpin31.hostinger.io`,
+  `de-fra-smtpin3.hostinger.io`, … — 9 different ids on the last 10 messages),
+  so an exact name rejected most mail. **Set `TRUSTED_AUTHSERV_ID=.hostinger.io`.**
+  A leading dot means "any host under this domain"; exact names still work.
+  This gate only affects the admin email-a-statement route — ordinary
+  forwarded receipts/invoices never needed it. The poller's credentials live
+  in `/opt/ledgerx/env`, loaded by root's crontab (`*/5`, venv python).
 - **v13.25 — December 2026 security & performance review** (team doc
   "LedgerX Engineering Review", rev v13.24). Branch
   `claude/laughing-einstein-ghf6fi`. Everything below is tested locally; the
@@ -24,10 +32,9 @@ substantial session.
        `admin-delete-user`, `admin-change-password`, and the NEW
        `sender-email-verification` (verify_jwt on). **Delete
        `delete-lori-users`** in the dashboard.
-    4. Set the `TRUSTED_AUTHSERV_ID` function secret to the authserv-id your
-       mail host stamps in `Authentication-Results` (look at a raw received
-       message; Hostinger's is its MX hostname). **Unset = every inbound mail
-       is treated as unauthenticated and ignored** (fails closed).
+    4. Set the `TRUSTED_AUTHSERV_ID` function secret to `.hostinger.io` (see
+       v13.26). Unset = emailed statements are refused (fails closed);
+       ordinary receipt forwarding is unaffected.
     5. Copy `scripts/poll_email_inbox.py` to `/opt/ledgerx` and restart it.
   - **Deploy hardening (owner, on the server / GitHub):**
     - Add secret `VPS_HOST_KEY` = output of `ssh-keyscan -t ed25519
