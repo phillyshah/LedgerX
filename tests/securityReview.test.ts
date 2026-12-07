@@ -147,6 +147,23 @@ test('missing results or unconfigured trust fail closed', () => {
   eq(loadSenderAuth({})('mx.receiver.example; dmarc=pass header.from=gmail.com', 'boss@gmail.com'), false);
 });
 
+test('a ".domain" entry trusts every inbound node under it, and nothing else', () => {
+  const ok = loadSenderAuth({ TRUSTED_AUTHSERV_ID: '.hostinger.io' });
+  const pass = '; dmarc=pass header.from=gmail.com';
+  // Real authserv-ids seen on receipts@ (Dec 2026): a different node each time.
+  for (const node of ['fr-int-smtpin31.hostinger.io', 'de-fra-smtpin3.hostinger.io', 'fr-int-smtpin17.hostinger.io']) {
+    eq(ok(node + pass, 'boss@gmail.com'), true);
+  }
+  eq(ok('hostinger.io' + pass, 'boss@gmail.com'), false);          // bare domain isn't a node
+  eq(ok('evilhostinger.io' + pass, 'boss@gmail.com'), false);      // lookalike, no dot boundary
+  eq(ok('smtpin.hostinger.io.evil.com' + pass, 'boss@gmail.com'), false);
+  eq(ok('attacker.example' + pass, 'boss@gmail.com'), false);
+  // Exact entries keep working alongside suffix entries.
+  const mixed = loadSenderAuth({ TRUSTED_AUTHSERV_ID: 'mx.receiver.example, .hostinger.io' });
+  eq(mixed('mx.receiver.example' + pass, 'boss@gmail.com'), true);
+  eq(mixed('other.receiver.example' + pass, 'boss@gmail.com'), false);
+});
+
 // ── S4: statement confirmation goes through the transactional RPC ───────────
 test('statement-email no longer writes statement rows piecemeal', () => {
   const s = src('statement-email');
