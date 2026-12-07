@@ -6,7 +6,14 @@ substantial session.
 
 ## Current state
 
-- **Version `v13.26`** (`src/version.ts` / `package.json`).
+- **Version `v13.27`** (`src/version.ts` / `package.json`).
+- **v13.27 — `inbound-email` must have Verify JWT OFF.** It had been on, so
+  the gateway 401'd every poller handoff (the poller sends the shared
+  `INBOUND_EMAIL_SECRET`, not a JWT) from Nov 21 until Dec 7 2026: no
+  forwarded mail arrived. Nothing was lost — the poller only marks mail seen
+  on acceptance, so the backlog delivers on the next run. Now pinned in
+  `supabase/config.toml`. If a redeploy ever brings 401s back, check this
+  toggle first, then that `/opt/ledgerx/env` and the Supabase secret match.
 - **v13.26 — `TRUSTED_AUTHSERV_ID` accepts a domain suffix.** Hostinger stamps
   each message with whichever inbound node took it (`fr-int-smtpin31.hostinger.io`,
   `de-fra-smtpin3.hostinger.io`, … — 9 different ids on the last 10 messages),
