@@ -140,11 +140,14 @@ export function ExportData({ onClose }: ExportDataProps) {
   };
 
 
-  const sortExpenses = (expenses: any[], householdMap: Map<string, string>) => {
+  const sortExpenses = <T extends { expense_date: string | null; household_id: string | null; category: string | null }>(
+    expenses: T[],
+    householdMap: Map<string, string>,
+  ): T[] => {
     return [...expenses].sort((a, b) => {
       // Oldest first
       const dateCompare = (a.expense_date || '').localeCompare(b.expense_date || '');
-      const householdCompare = (householdMap.get(a.household_id) || '').localeCompare(householdMap.get(b.household_id) || '');
+      const householdCompare = (householdMap.get(a.household_id ?? '') || '').localeCompare(householdMap.get(b.household_id ?? '') || '');
       const categoryCompare = (a.category || '').localeCompare(b.category || '');
 
       switch (sortBy) {
@@ -269,7 +272,7 @@ export function ExportData({ onClose }: ExportDataProps) {
         );
         yPosition += 5;
 
-        const hhName = householdMap.get(expense.household_id);
+        const hhName = householdMap.get(expense.household_id ?? '');
         if (hhName) {
           pdf.text(`Household: ${hhName}`, xOffset, yPosition);
           yPosition += 5;

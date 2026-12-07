@@ -197,13 +197,9 @@ function detectKind(subject: string, filenames: string[]): "expense" | "invoice"
 // versus simply found nothing. Log the status and a snippet of the body so the
 // next failure is visible in the function logs.
 async function logOcrFailure(label: string, resp: Response): Promise<Record<string, unknown>> {
-  let detail = "";
-  try {
-    detail = (await resp.text()).slice(0, 300);
-  } catch {
-    // Body already consumed or unreadable — the status alone is still useful.
-  }
-  console.error(`[inbound-email] ${label} failed: HTTP ${resp.status} ${detail}`);
+  // Status only: provider error bodies can echo request content.
+  await resp.body?.cancel().catch(() => {});
+  log("ocr-failed", { label, status: resp.status });
   return {};
 }
 
@@ -400,6 +396,66 @@ Use null for any field you cannot determine.`,
   }
 }
 
+// ── Structured, content-free logging (security review S3) ───────────────────
+// Operational logs carry an event name, a short correlation id derived from
+// the message, and counts/status — never addresses, subjects, bodies, draft
+// tokens or provider response bodies. The cid is module-level for brevity;
+// treat it as a best-effort tag (an isolate may interleave requests).
+let correlationId = "-";
+function log(event: string, fields: Record<string, unknown> = {}): void {
+  console.log(JSON.stringify({ fn: "inbound-email", event, cid: correlationId, ...fields }));
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// ── Sender authentication (security review S3) ──────────────────────────────
+// The From header is trivially forged. Privileged routes (statements) also
+// require that OUR receiving mail server vouched for the sender: the poller
+// forwards the top-most Authentication-Results header, and we only believe
+// one stamped with an authserv-id listed in TRUSTED_AUTHSERV_ID (comma-
+// separated, e.g. "mx.hostinger.com"). Any header a sender wrote themselves
+// sits BELOW ours and carries a different authserv-id, so it can't pass.
+// Pass = DMARC pass, or DKIM pass with a signing domain aligned to the From
+// domain. Unset TRUSTED_AUTHSERV_ID means nothing is trusted (fail closed).
+export function senderAuthenticated(authResults: unknown, sender: string): boolean {
+  if (typeof authResults !== "string" || !authResults.trim()) return false;
+  const trusted = (Deno.env.get("TRUSTED_AUTHSERV_ID") ?? "")
+    .split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if (!trusted.length) return false;
+  const header = authResults.replace(/\r?\n[ \t]+/g, " ").trim();
+  const servId = header.split(";")[0].trim().split(/\s+/)[0].toLowerCase();
+  if (!trusted.includes(servId)) return false;
+
+  const fromDomain = (sender.split("@")[1] ?? "").toLowerCase();
+  if (!fromDomain) return false;
+  const aligned = (d: string) => {
+    const x = d.toLowerCase().replace(/[>"';\s]+$/g, "");
+    return x === fromDomain || fromDomain.endsWith("." + x) || x.endsWith("." + fromDomain);
+  };
+  const clauses = header.split(";").slice(1).map((c) => c.trim().toLowerCase());
+  for (const c of clauses) {
+    if (/^dmarc=pass\b/.test(c)) {
+      const m = c.match(/header\.from=([^\s;]+)/);
+      if (!m || aligned(m[1])) return true;
+    }
+    if (/^dkim=pass\b/.test(c)) {
+      const m = c.match(/header\.(?:d|i)=@?([^\s;]+)/);
+      if (m && aligned(m[1].includes("@") ? m[1].split("@")[1] : m[1])) return true;
+    }
+  }
+  return false;
+}
+
 // ── Main handler ──────────────────────────────────────────────────────────────
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
@@ -411,7 +467,7 @@ Deno.serve(async (req: Request) => {
     const secret = Deno.env.get("INBOUND_EMAIL_SECRET");
     const authHeader = req.headers.get("Authorization") ?? "";
     const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
-    if (!secret || token !== secret) {
+    if (!secret || !timingSafeEqual(token, secret)) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), {
         status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -426,6 +482,7 @@ Deno.serve(async (req: Request) => {
       attachments = [],
       body_text,
       body_html,
+      auth_results,
     } = body as {
       from_email: string;
       subject?: string;
@@ -433,6 +490,7 @@ Deno.serve(async (req: Request) => {
       attachments?: Array<{ filename: string; content_type: string; data: string }>;
       body_text?: string | null;
       body_html?: string | null;
+      auth_results?: string | null;
     };
 
     if (!from_email) {
@@ -446,13 +504,11 @@ Deno.serve(async (req: Request) => {
     // RPC lookup matches what the user stored in their settings.
     const senderAddress = extractEmailAddress(from_email);
     const normalizedMessageId = normalizeMessageId(message_id);
-    console.log(
-      `[inbound-email] received from="${from_email}" ` +
-        `normalized=${senderAddress} message_id=${normalizedMessageId} ` +
-        `attachments=${attachments.length} subject="${String(subject ?? "").slice(0, 80)}"`,
-    );
+    correlationId = (await sha256Hex(normalizedMessageId ?? `${senderAddress}|${subject}`)).slice(0, 12);
+    const authenticated = senderAuthenticated(auth_results, senderAddress ?? "");
+    log("received", { attachments: attachments.length, authenticated, has_auth_results: !!auth_results });
     if (!senderAddress) {
-      console.log("[inbound-email] no sender address extracted — dropping");
+      log("dropped", { reason: "no-sender-address" });
       return new Response(JSON.stringify({ ok: true, matched: false }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -484,9 +540,9 @@ Deno.serve(async (req: Request) => {
           body: JSON.stringify({ from_email, subject, body_text, secret }),
         });
       } catch (e) {
-        console.error("[inbound-email] command forward failed:", e);
+        log("command-forward-failed", { kind: e instanceof Error ? e.name : "unknown" });
       }
-      console.log(`[inbound-email] handled as command="${normalizedSubject}"`);
+      log("command", { command: normalizedSubject });
       return new Response(JSON.stringify({ ok: true, command: normalizedSubject }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -506,18 +562,15 @@ Deno.serve(async (req: Request) => {
       { p_email: senderAddress },
     );
     if (resolveErr || !userId) {
-      // Silent ignore — don't leak whether the address is registered.
-      // Logged so we can see why a forward never appears in someone's inbox.
-      console.log(
-        `[inbound-email] no user match for sender="${senderAddress}" ` +
-          `(resolveErr=${resolveErr?.message ?? "none"}) — dropping`,
-      );
+      // Silent ignore — don't leak whether the address is registered. Only
+      // VERIFIED forwarding addresses resolve (20261206000100).
+      log("dropped", { reason: resolveErr ? "resolve-error" : "unverified-or-unknown-sender" });
       return new Response(JSON.stringify({ ok: true, matched: false }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
-    console.log(`[inbound-email] matched user_id=${userId}`);
+    log("matched");
 
     // 3b. Statement-by-email — a full admin emailing a credit-card statement.
     //
@@ -544,9 +597,14 @@ Deno.serve(async (req: Request) => {
         .eq("user_id", userId)
         .maybeSingle();
 
-      if (roleRow?.is_admin) {
+      // Creating or confirming a statement is a privileged change, so the
+      // sender must be a full admin AND have passed mail authentication at
+      // our receiving server. Without both it is handled as an ordinary
+      // forward and lands as a reviewable draft in the inbox.
+      if (roleRow?.is_admin && authenticated) {
+        let downstream: Response | null = null;
         try {
-          await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/statement-email`, {
+          downstream = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/statement-email`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
@@ -554,22 +612,32 @@ Deno.serve(async (req: Request) => {
             },
             body: JSON.stringify({
               from_email, subject, body_text, body_html, attachments, secret,
+              message_id: normalizedMessageId, sender_authenticated: true,
             }),
           });
+          await downstream.body?.cancel();
         } catch (e) {
-          console.error("[inbound-email] statement forward failed:", e);
+          log("statement-forward-failed", { kind: e instanceof Error ? e.name : "unknown" });
         }
-        console.log(
-          `[inbound-email] handled as statement (reply=${isStatementReply}) ` +
-            `attachments=${attachments.length}`,
-        );
-        return new Response(JSON.stringify({ ok: true, statement: true }), {
+        // Acknowledge only durable acceptance. A transient downstream failure
+        // (network, 5xx) answers 502 so the poller leaves the message unseen
+        // and retries it; statement-email de-duplicates by Message-ID, so a
+        // retry after a lost acknowledgement is harmless. A 4xx is a terminal
+        // input problem: acknowledge it so it is not retried forever.
+        const status = downstream?.status ?? 0;
+        log("statement", { reply: isStatementReply, downstream: status });
+        if (status === 0 || status >= 500) {
+          return new Response(JSON.stringify({ ok: false, retry: true }), {
+            status: 502,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, statement: true, quarantined: status >= 400 }), {
           status: 200,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
-      // Not an admin — fall through and treat it as a normal receipt.
-      console.log("[inbound-email] statement-looking subject from non-admin — treating as receipt");
+      log("statement-refused", { admin: !!roleRow?.is_admin, authenticated });
     }
 
     // 4. Deduplicate by Message-ID — only against rows the user hasn't yet
@@ -584,10 +652,7 @@ Deno.serve(async (req: Request) => {
         .eq("status", "pending")
         .maybeSingle();
       if (existing) {
-        console.log(
-          `[inbound-email] dedup hit on pending row=${existing.id} for ` +
-            `message_id=${normalizedMessageId} — skipping insert`,
-        );
+        log("duplicate-delivery");
         return new Response(JSON.stringify({ ok: true, duplicate: true }), {
           status: 200,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -609,9 +674,7 @@ Deno.serve(async (req: Request) => {
         .from("receipts")
         .upload(path, bytes, { contentType: att.content_type, upsert: false });
       if (uploadErr) {
-        console.log(
-          `[inbound-email] storage upload failed for ${att.filename}: ${uploadErr.message}`,
-        );
+        log("upload-failed");
       } else {
         storedPaths.push(path);
       }
@@ -648,12 +711,9 @@ Deno.serve(async (req: Request) => {
         kind === "invoice"
           ? await runInvoiceOCR(apiKey, ocrTarget.data, ocrTarget.content_type, todayIso)
           : await runReceiptOCR(apiKey, ocrTarget.data, ocrTarget.content_type, todayIso);
-      console.log(
-        `[inbound-email] attachment OCR (${ocrTarget.content_type}) ` +
-          `useful=${hasUsefulFields(prefilled)}`,
-      );
+      log("ocr", { source: "attachment", useful: hasUsefulFields(prefilled) });
     } else if (ocrTarget && !apiKey) {
-      console.log("[inbound-email] OCR skipped — no OPENAI_API_KEY");
+      log("ocr-skipped", { reason: "no-openai-key" });
     }
 
     // 7b. Inline body fallback — only when attachment OCR didn't yield
@@ -728,24 +788,18 @@ Deno.serve(async (req: Request) => {
       .select("id")
       .single();
     if (insertErr) {
-      console.error(
-        `[inbound-email] insert failed for user=${userId} ` +
-          `message_id=${normalizedMessageId}: ${insertErr.message}`,
-      );
+      log("insert-failed");
       throw insertErr;
     }
-    console.log(
-      `[inbound-email] inserted row=${inserted?.id} kind=${kind} ` +
-        `attachments=${storedPaths.length}`,
-    );
+    log("inserted", { kind, attachments: storedPaths.length, has_row: !!inserted?.id });
 
     return new Response(JSON.stringify({ ok: true, matched: true, kind }), {
       status: 200,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (err) {
-    console.error("inbound-email error:", err);
-    return new Response(JSON.stringify({ error: String(err) }), {
+    log("error", { kind: err instanceof Error ? err.name : "unknown" });
+    return new Response(JSON.stringify({ error: "internal error" }), {
       status: 500,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });

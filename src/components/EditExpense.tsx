@@ -19,7 +19,7 @@ interface Expense {
   currency: string;
   category: string | null;
   notes: string | null;
-  transcript: string | null;
+  transcript?: string | null;
   household_id: string | null;
   image_path: string | null;
   image_mime: string | null;
@@ -60,6 +60,10 @@ export function EditExpense({ expense, onClose, onSuccess }: EditExpenseProps) {
     notes: expense.notes || '',
     transcript: expense.transcript || '',
   });
+  // The list views no longer ship each expense's OCR transcript (it can be
+  // kilobytes per row), so fetch it when the editor opens. Until it arrives
+  // the save omits the column, so a fast Save can never wipe it.
+  const [transcriptLoaded, setTranscriptLoaded] = useState(expense.transcript !== undefined);
   const [existingImages, setExistingImages] = useState<ExistingImage[]>([]);
   const [removedImageIds, setRemovedImageIds] = useState<string[]>([]);
   const [newImages, setNewImages] = useState<NewImage[]>([]);
@@ -86,6 +90,19 @@ export function EditExpense({ expense, onClose, onSuccess }: EditExpenseProps) {
     })();
     loadExistingImages();
   }, [user]);
+
+  useEffect(() => {
+    if (transcriptLoaded) return;
+    let cancelled = false;
+    supabase.from('expenses').select('transcript').eq('id', expense.id).maybeSingle()
+      .then(({ data, error }) => {
+        if (cancelled || error) return;
+        // Don't clobber anything the user (or a rescan) typed meanwhile.
+        setFormData((f) => (f.transcript ? f : { ...f, transcript: data?.transcript || '' }));
+        setTranscriptLoaded(true);
+      });
+    return () => { cancelled = true; };
+  }, [expense.id, transcriptLoaded]);
 
   useEffect(() => {
     if (formData.household_id) {
@@ -285,7 +302,9 @@ export function EditExpense({ expense, onClose, onSuccess }: EditExpenseProps) {
           currency: formData.currency,
           category: formData.category || null,
           notes: formData.notes || null,
-          transcript: formData.transcript || null,
+          ...(transcriptLoaded || formData.transcript
+            ? { transcript: formData.transcript || null }
+            : {}),
           image_path: primaryImagePath,
           image_mime: primaryImageMime,
           image_width: primaryImageWidth,

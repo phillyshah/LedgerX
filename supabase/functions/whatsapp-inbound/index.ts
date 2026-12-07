@@ -1273,7 +1273,7 @@ async function process(params: URLSearchParams, userId: string, phone: string): 
     if (newMedia.length > 0) {
       pending = { ...pending, staged_media: [...(pending.staged_media ?? []), ...newMedia] };
     }
-    let state = session?.state ?? "idle";
+    const state = session?.state ?? "idle";
 
     // ── Cancel words work in every state, no LLM needed ───────────────────────
     if (NO_WORDS.includes(word)) {

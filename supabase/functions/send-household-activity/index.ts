@@ -14,8 +14,8 @@
 // formats and sends; it does not re-implement those rules.
 //
 // Invoked from the authenticated frontend via supabase.functions.invoke(...),
-// exactly like send-submission-notification: no custom shared secret, just a
-// service-role client used internally.
+// which forwards the signed-in user's access token. The actor is taken from
+// that token and must be involved with the item (see below).
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -118,11 +118,25 @@ Deno.serve(async (req: Request) => {
       { auth: { autoRefreshToken: false, persistSession: false } },
     );
 
+    // Derive the actor from the caller's JWT — never from the body. This used
+    // to trust an actor id from the body with no auth at all, so anyone holding the
+    // public anon key could make LedgerX email a household's members
+    // (security review S1). The body field is still accepted from older
+    // clients but ignored.
+    const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+    const { data: { user: caller } } = await supabase.auth.getUser(token);
+    if (!caller) {
+      return new Response(
+        JSON.stringify({ error: "unauthorized" }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+    const actorId: string = caller.id;
+
     const payload = await req.json();
     const kind = payload.kind as Kind;
     const event = payload.event as Event;
     const entityId = payload.entity_id as string | undefined;
-    const actorId = payload.actor_id as string | undefined;
 
     if (kind !== "estimate" && kind !== "invoice") {
       return new Response(
@@ -130,10 +144,40 @@ Deno.serve(async (req: Request) => {
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
-    if (!entityId || !actorId) {
+    if (!entityId) {
       return new Response(
-        JSON.stringify({ error: "entity_id and actor_id are required" }),
+        JSON.stringify({ error: "entity_id is required" }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
+    // The caller must actually be involved with the item: its creator, a
+    // full admin, or a member of its household. Anything else is refused the
+    // same way as a missing item, so this can't probe which ids exist.
+    const { data: entity } = await supabase
+      .from(kind === "estimate" ? "estimates" : "contractor_invoices")
+      .select("created_by, household_id")
+      .eq("id", entityId)
+      .maybeSingle();
+    let allowed = false;
+    if (entity) {
+      if (entity.created_by === actorId) allowed = true;
+      if (!allowed) {
+        const { data: role } = await supabase
+          .from("user_roles").select("is_admin").eq("user_id", actorId).maybeSingle();
+        allowed = !!role?.is_admin;
+      }
+      if (!allowed && entity.household_id) {
+        const { data: member } = await supabase
+          .from("household_members").select("id")
+          .eq("household_id", entity.household_id).eq("user_id", actorId).maybeSingle();
+        allowed = !!member;
+      }
+    }
+    if (!allowed) {
+      return new Response(
+        JSON.stringify({ error: "not found" }),
+        { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
 

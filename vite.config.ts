@@ -29,6 +29,17 @@ export default defineConfig({
          *                   init, and a separate chunk breaks initialization order.
          */
         manualChunks(id) {
+          // Build-time helpers (Vite's __vitePreload, Rollup's CommonJS
+          // interop) are shared by every lazy chunk. Left unassigned, Rollup
+          // parks them in the FIRST chunk that needs them — which was
+          // vendor-pdf, because jsPDF itself uses dynamic import(). Every
+          // other chunk, the entry included, then statically imported the
+          // whole 160 kB PDF engine just to reach a 1 kB helper, putting it on
+          // the login path (security/perf review F1). Pin them to the vendor
+          // chunk, which the entry loads anyway.
+          if (id.includes('vite/preload-helper') || id.includes('commonjsHelpers')) {
+            return 'vendor';
+          }
           if (!id.includes('node_modules')) return undefined;
 
           // Recharts + its full dependency tree
@@ -43,7 +54,8 @@ export default defineConfig({
             id.includes('/eventemitter3/') ||
             id.includes('/decimal.js-light/') ||
             id.includes('/es-toolkit/') ||
-            id.includes('/tiny-invariant/')
+            id.includes('/tiny-invariant/') ||
+            /\/node_modules\/(d3-[^/]+|internmap|clsx)\//.test(id)
           ) {
             return 'vendor-recharts';
           }
@@ -54,7 +66,12 @@ export default defineConfig({
           }
 
           // jsPDF (large, only loaded on PDF export — keep separately cacheable)
-          if (id.includes('/jspdf/') || id.includes('/fflate/') || id.includes('/html2canvas/')) {
+          // plus jsPDF's own transitive deps (SVG/PNG/HTML helpers and the
+          // core-js polyfills canvg drags in). Unlisted, these fell through
+          // to 'vendor' and put ~150 kB gzip on every page load.
+          if (
+            /\/node_modules\/(jspdf|fflate|html2canvas|pako|canvg|core-js|dompurify|fast-png|iobuffer|stackblur-canvas|rgbcolor|svg-pathdata|raf|performance-now|css-line-break|text-segmentation|utrie|base64-arraybuffer|@babel\/runtime)\//.test(id)
+          ) {
             return 'vendor-pdf';
           }
 

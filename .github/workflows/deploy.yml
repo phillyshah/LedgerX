@@ -1,12 +1,31 @@
-name: Deploy to production
+name: CI & deploy
 
+# Every PR and every push to main runs the full verification job. Only a push
+# to main that passes it deploys (security review S5).
 on:
+  pull_request:
   push:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
 jobs:
-  deploy:
+  verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -15,43 +34,99 @@ jobs:
           node-version: '20'
           cache: 'npm'
 
-      - name: Install dependencies
-        run: npm ci
-
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Unit & guard tests
+        run: npm test
+      - name: Production dependency audit
+        run: npm audit --omit=dev --audit-level=high
+      - name: Database policy tests (replays every migration)
+        run: npm run test:db
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGPASSWORD: postgres
       - name: Build
         run: npm run build
         env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || 'https://ci.invalid' }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || 'ci-placeholder' }}
+      - name: Login bundle budget
+        run: node scripts/check-bundle.mjs
 
-      - name: Set up SSH key
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: dist
+          path: dist/
+          retention-days: 7
+
+  deploy:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      HOST: 72.62.174.193
+      DEPLOY_USER: ${{ secrets.VPS_DEPLOY_USER || 'root' }}
+      SITE: /var/www/ledger.90ten.life
+      RELEASES: /var/www/ledger-releases
+    steps:
+      # Ships the exact bundle that passed verification — no second build.
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Set up SSH (pinned host key)
         env:
           SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
         run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          # Best-effort only. The rsync below passes StrictHostKeyChecking=no,
-          # so a populated known_hosts is a nicety, not a requirement — but the
-          # step runs under `bash -e`, so a transient ssh-keyscan failure used
-          # to abort the whole deploy AFTER a successful build. That is exactly
-          # what happened on 841b40d: the build passed, this line exited 1, the
-          # rsync never ran, and production silently stayed on the old bundle.
-          ssh-keyscan -H 72.62.174.193 >> ~/.ssh/known_hosts || \
-            echo "ssh-keyscan failed; continuing (rsync does not require it)"
+          # The server's public host key is pinned in the VPS_HOST_KEY secret
+          # (one `known_hosts` line, from `ssh-keyscan -t ed25519 72.62.174.193`
+          # run once from a trusted machine and checked against the server's
+          # own /etc/ssh/ssh_host_ed25519_key.pub). No trust-on-first-use.
+          if [ -z "$HOST_KEY" ]; then
+            echo "::error::VPS_HOST_KEY secret is not set — refusing to deploy without a pinned host key. See .claude/HANDOFF.md (Deploy hardening)."
+            exit 1
+          fi
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$HOST_KEY" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host vps
+            HostName $HOST
+            User $DEPLOY_USER
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 15
+          CFG
 
-      - name: Rsync dist to VPS
+      - name: Upload release and switch atomically
         run: |
-          # Retry: a single dropped connection should not mean a silently
-          # un-deployed fix. Fails loudly if all three attempts fail.
-          for attempt in 1 2 3; do
-            if rsync -avz --delete \
-                 -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no" \
-                 dist/ root@72.62.174.193:/var/www/ledger.90ten.life/; then
-              exit 0
-            fi
-            echo "rsync attempt $attempt failed"
-            sleep $((attempt * 5))
-          done
-          echo "::error::rsync failed after 3 attempts — production was NOT updated"
-          exit 1
+          set -euo pipefail
+          # Sortable names: UTC timestamp + commit. (Not `ls -t`: rsync -a
+          # copies dist/'s mtimes, so directory age says nothing useful.)
+          REL="$RELEASES/$(date -u +%Y%m%dT%H%M%SZ)-${GITHUB_SHA::12}"
+          retry() { for a in 1 2 3; do "$@" && return 0; echo "attempt $a failed"; sleep $((a*5)); done; return 1; }
+
+          if ssh vps "test -L '$SITE'"; then
+            # Release mode: upload into a fresh directory, then swap the symlink with a
+            # single rename — visitors never see a half-copied site. Keeps the
+            # newest 5 releases and never removes the one that is live.
+            retry rsync -az --delete dist/ "vps:$REL/"
+            ssh vps "ln -sfn '$REL' '$SITE.next' && mv -T '$SITE.next' '$SITE' && \
+                     cd '$RELEASES' && ls -1d */ | sort | head -n -5 | \
+                     while read -r d; do [ \"\$(readlink -f \"\$d\")\" = '$REL' ] || rm -rf -- \"\$d\"; done"
+            echo "Live: $REL (previous 4 releases kept for rollback)"
+          else
+            # The server has not been migrated to release directories yet.
+            # Fall back to the old in-place sync, loudly.
+            echo "::warning::$SITE is not a symlink — deploying in place (non-atomic). See HANDOFF.md to enable atomic releases."
+            retry rsync -az --delete dist/ "vps:$SITE/" || {
+              echo "::error::rsync failed after 3 attempts — production was NOT updated"; exit 1; }
+          fi

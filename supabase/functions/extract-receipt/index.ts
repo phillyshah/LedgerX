@@ -1,8 +1,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { createClient } from "npm:@supabase/supabase-js@2";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
   "Access-Control-Allow-Headers":
     "Content-Type, Authorization, X-Client-Info, Apikey",
 };
@@ -186,9 +187,72 @@ function repairImplausibleYear(date: string, todayIso: string): string {
   return `${year}-${mon}-${day}`;
 }
 
+// ── Caller authorization (security review S1) ────────────────────────────────
+// This function spends paid OpenAI credit, so it must not be reachable with
+// just the public anon key that ships in the frontend bundle. Two callers are
+// allowed:
+//   • a signed-in LedgerX user, proven by their own access token, and
+//   • internal server-to-server calls carrying the service-role key
+//     (statement-email → extract-statement).
+// Signed-in callers are also metered by consume_ocr_quota() so a single
+// account cannot run up an unbounded bill. Keep this block identical across
+// extract-receipt, extract-invoice and extract-statement — tests/ocrAuth.test.ts
+// diffs them.
+// OCR_AUTH_BLOCK_START
+function ocrTimingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// Flat shape (not a discriminated union) so it narrows without strictNullChecks.
+type OcrCaller = { ok: boolean; userId: string | null; status: number; error: string };
+
+async function authorizeOcrCaller(req: Request, kind: string, dailyLimit: number): Promise<OcrCaller> {
+  const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  if (!token) return { ok: false, userId: null, status: 401, error: "unauthorized" };
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  if (serviceKey && ocrTimingSafeEqual(token, serviceKey)) return { ok: true, userId: null, status: 200, error: "" };
+
+  const admin = createClient(Deno.env.get("SUPABASE_URL") ?? "", serviceKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+  const { data, error } = await admin.auth.getUser(token);
+  if (error || !data?.user) return { ok: false, userId: null, status: 401, error: "unauthorized" };
+
+  const { data: allowed, error: quotaErr } = await admin.rpc("consume_ocr_quota", {
+    p_user_id: data.user.id, p_kind: kind, p_daily_limit: dailyLimit,
+  });
+  if (quotaErr) {
+    // Fail closed: an unmetered call is exactly what this guard exists to stop.
+    console.error(`[ocr-auth] quota check failed kind=${kind}`);
+    return { ok: false, userId: null, status: 503, error: "quota check unavailable" };
+  }
+  if (allowed !== true) return { ok: false, userId: null, status: 429, error: "daily scan limit reached" };
+  return { ok: true, userId: data.user.id, status: 200, error: "" };
+}
+// OCR_AUTH_BLOCK_END
+
+const MAX_IMAGE_B64 = 8_000_000;   // ~6 MB decoded; frontend compresses well below this
+const MAX_REQUEST_BYTES = 9_000_000;
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 200, headers: corsHeaders });
+  }
+
+  const jsonHeaders = { ...corsHeaders, "Content-Type": "application/json" };
+  if (req.method !== "POST") {
+    return new Response(JSON.stringify({ error: "method not allowed" }), { status: 405, headers: jsonHeaders });
+  }
+  const declared = Number(req.headers.get("Content-Length") ?? "0");
+  if (declared > MAX_REQUEST_BYTES) {
+    return new Response(JSON.stringify({ error: "request too large" }), { status: 413, headers: jsonHeaders });
+  }
+  const caller = await authorizeOcrCaller(req, "receipt", 200);
+  if (!caller.ok) {
+    return new Response(JSON.stringify({ error: caller.error }), { status: caller.status, headers: jsonHeaders });
   }
 
   try {
@@ -201,9 +265,9 @@ Deno.serve(async (req: Request) => {
     }
 
     const { image, today } = await req.json();
-    if (!image) {
+    if (typeof image !== "string" || !image || image.length > MAX_IMAGE_B64) {
       return new Response(
-        JSON.stringify({ error: "image (base64) is required" }),
+        JSON.stringify({ error: "image (base64, at most ~6 MB) is required" }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
@@ -235,8 +299,9 @@ Deno.serve(async (req: Request) => {
       }
     }
 
+    console.error(`[${"extract-receipt"}] all models failed: ${Object.entries(errors).map(([m, e]) => `${m}=${String(e).slice(0, 200)}`).join(" | ")}`);
     return new Response(
-      JSON.stringify({ error: "All models failed", errors }),
+      JSON.stringify({ error: "All models failed", errors: Object.fromEntries(Object.keys(errors).map((m) => [m, "failed"])) }),
       { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   } catch (error) {

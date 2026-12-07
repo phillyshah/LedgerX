@@ -17,7 +17,7 @@ interface Expense {
   currency: string;
   category: string | null;
   notes: string | null;
-  transcript: string | null;
+  transcript?: string | null;
   household_id: string | null;
   household_name?: string;
   image_path: string | null;
@@ -102,7 +102,7 @@ export function AdminAnalytics({ onClose }: AdminAnalyticsProps = {}) {
 
     let query = supabase
       .from('expenses')
-      .select('id, expense_date, vendor, total, currency, category, notes, transcript, household_id, image_path, image_mime, image_width, image_height, created_by, paid_at')
+      .select('id, expense_date, vendor, total, currency, category, notes, household_id, image_path, image_mime, image_width, image_height, created_by, paid_at')
       .order('expense_date', { ascending: false });
 
     if (dateRange === '30d') {

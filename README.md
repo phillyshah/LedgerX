@@ -255,9 +255,12 @@ Before forwarded mail will appear in your inbox, you need to tell LedgerX which 
 1. Open **Settings** from the avatar dropdown in the top-right of the Dashboard.
 2. Scroll to **Email Forwarding**.
 3. Type the email address you'll forward from (e.g. `you@gmail.com`), optionally label it ("Personal", "Work"), and click **Add address**.
-4. Repeat for any other addresses you might forward from.
+4. **Verify it.** The new address shows **Not verified**. Click **Email me a code**, open that mailbox, and type the 6-digit code into the box next to the address, then click **Verify**. The code works for 30 minutes; if it expires, click **Send a new code**.
+5. Repeat for any other addresses you might forward from.
 
-Mail from unregistered addresses is silently ignored — only addresses you've added land in your inbox.
+Mail from unregistered or unverified addresses is silently ignored — only addresses you've added *and verified* land in your inbox. Verification proves the address is really yours, so nobody can register your address and read mail you forward. An address can only be verified on one account. Addresses that were already set up before verification existed keep working without a code, unless two accounts had registered the same address — in that case each owner sees **Not verified** and needs to verify again.
+
+Forwarded mail is also checked for standard sender authentication (DMARC/DKIM) before it is accepted, so a message that merely *claims* to come from your address is ignored.
 
 ### Forwarding a receipt or invoice
 

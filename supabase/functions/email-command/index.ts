@@ -155,7 +155,8 @@ Deno.serve(async (req: Request) => {
     };
 
     const secret = Deno.env.get("INBOUND_EMAIL_SECRET");
-    if (!secret || body.secret !== secret) {
+    if (!secret || typeof body.secret !== "string" || body.secret.length !== secret.length ||
+        [...secret].reduce((d, c, i) => d | (c.charCodeAt(0) ^ body.secret!.charCodeAt(i)), 0) !== 0) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), {
         status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -184,13 +185,12 @@ Deno.serve(async (req: Request) => {
     });
     if (!userId) {
       // Silent ignore — never email an address we can't resolve.
-      console.log(`[email-command] no user match for "${senderAddress}" — dropping`);
+      console.log(JSON.stringify({ fn: "email-command", event: "dropped", reason: "unverified-or-unknown-sender" }));
       return new Response(JSON.stringify({ ok: true, matched: false }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
-    console.log(`[email-command] matched user=${userId} sender=${senderAddress}`);
 
     // 3. Load the profile for language + greeting.
     const { data: profile } = await supabase
@@ -368,12 +368,9 @@ Deno.serve(async (req: Request) => {
       }),
     });
     if (!resendRes.ok) {
-      console.error(
-        `[email-command] Resend send FAILED (${resendRes.status}) ` +
-          `to=${senderAddress} from=${fromEmail}: ${await resendRes.text()}`,
-      );
+      console.error(JSON.stringify({ fn: "email-command", event: "mail-failed", status: resendRes.status }));
     } else {
-      console.log(`[email-command] sent command="${command}" to=${senderAddress}`);
+      console.log(JSON.stringify({ fn: "email-command", event: "sent", command }));
     }
 
     // 7. Done.
@@ -382,8 +379,8 @@ Deno.serve(async (req: Request) => {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (err) {
-    console.error("email-command error:", err);
-    return new Response(JSON.stringify({ error: String(err) }), {
+    console.error(JSON.stringify({ fn: "email-command", event: "error", kind: err instanceof Error ? err.name : "unknown" }));
+    return new Response(JSON.stringify({ error: "internal error" }), {
       status: 500,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });

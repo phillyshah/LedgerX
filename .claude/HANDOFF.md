@@ -6,8 +6,73 @@ substantial session.
 
 ## Current state
 
-- **Version `v13.20`** in repo/branch (`src/version.ts` / `package.json`). CLAUDE.md's
-  "v7.8" is stale.
+- **Version `v13.25`** (`src/version.ts` / `package.json`).
+- **v13.25 — December 2026 security & performance review** (team doc
+  "LedgerX Engineering Review", rev v13.24). Branch
+  `claude/laughing-einstein-ghf6fi`. Everything below is tested locally; the
+  live Supabase project was NOT reachable from the session, so nothing has
+  been applied to production yet.
+  - **Deploy order matters** (the new functions reject the old frontend):
+    1. Apply migrations `20261206000000` (RLS/storage/OCR quota),
+       `20261206000100` (sender verification + atomic statement confirm),
+       `20261206000200` (reconciliation candidate trim).
+    2. Deploy the frontend (sends the user's JWT to OCR functions; old
+       functions accept that too).
+    3. Deploy edge functions: `extract-receipt`, `extract-invoice`,
+       `extract-statement`, `inbound-email`, `statement-email`,
+       `email-command`, `send-household-activity`, `admin-create-user`,
+       `admin-delete-user`, `admin-change-password`, and the NEW
+       `sender-email-verification` (verify_jwt on). **Delete
+       `delete-lori-users`** in the dashboard.
+    4. Set the `TRUSTED_AUTHSERV_ID` function secret to the authserv-id your
+       mail host stamps in `Authentication-Results` (look at a raw received
+       message; Hostinger's is its MX hostname). **Unset = every inbound mail
+       is treated as unauthenticated and ignored** (fails closed).
+    5. Copy `scripts/poll_email_inbox.py` to `/opt/ledgerx` and restart it.
+  - **Deploy hardening (owner, on the server / GitHub):**
+    - Add secret `VPS_HOST_KEY` = output of `ssh-keyscan -t ed25519
+      72.62.174.193`, checked against `/etc/ssh/ssh_host_ed25519_key.pub` on
+      the box. **CI refuses to deploy until it exists.**
+    - Recommended: create a `deploy` user that owns only
+      `/var/www/ledger-releases` and the site symlink, put the CI key in its
+      `authorized_keys`, set secret `VPS_DEPLOY_USER=deploy`, then remove
+      the key from root.
+    - Atomic releases: `mkdir -p /var/www/ledger-releases && mv
+      /var/www/ledger.90ten.life /var/www/ledger-releases/00000000-initial &&
+      ln -s /var/www/ledger-releases/00000000-initial /var/www/ledger.90ten.life`
+      (nginx follows the symlink as-is). Until then CI deploys in place with a
+      warning. Rollback = `ln -sfn <older release> ….next && mv -T ….next
+      /var/www/ledger.90ten.life`.
+  - **CI** (`.github/workflows/deploy.yml`) now runs on every PR: typecheck,
+    lint (errors only), `npm test`, `npm audit --omit=dev --audit-level=high`,
+    `npm run test:db` (replays all migrations into Postgres and runs
+    `supabase/tests/*_tests.sql`), build, `npm run check:bundle` (login
+    bootstrap ≤160 kB gzip, no PDF/chart code). Deploy ships that exact build.
+  - **Sender verification**: addresses route mail only once `verified_at`
+    is set (code emailed by `sender-email-verification`, confirmed via the
+    `confirm_sender_email` RPC). Pre-existing addresses owned by exactly one
+    account were grandfathered (`verified_via='grandfathered'`); addresses
+    two accounts shared were left unverified on purpose.
+  - **Statement confirm** is now `promote_statement_email_draft` (one
+    transaction, idempotent via `credit_card_statements.source_draft_id`,
+    stale replies rejected via `statement_email_drafts.revision`). Kept email
+    `confirm` rather than moving it in-app: the `[LX-…]` token only reaches
+    the real mailbox, plus verified sender + DMARC/DKIM + atomic RPC.
+  - **Bundle**: login bootstrap 495 → 119 kB gzip. pt-BR dictionary,
+    release-note archive, Help (both READMEs) and jsPDF/recharts deps are
+    lazy chunks. `vite.config.ts` manualChunks pins Vite's preload helper to
+    `vendor` — without it Rollup parks it in vendor-pdf and every chunk
+    imports the PDF engine. **Bump `LATEST_RELEASE_ID` in
+    `releaseNotesMeta.ts` with every release note.**
+  - **Lists**: no OCR `transcript` in list queries; `EditExpense` fetches it
+    by id and omits it from the save until loaded (so Save can't wipe it).
+    Keyset paging was NOT done: charts, totals, search and exports all
+    compute from the full in-memory list, so paging needs server-side
+    aggregates first — a separate project. Paging indexes are in place.
+  - **Not done, needs an owner decision**: the anon RPCs
+    `get_user_email_by_username` / `get_real_email_by_username` used by
+    login still let anyone map a username to the real email.
+    `update-user-email` sets the auth email without verifying it.
 - **v13.24 — email a credit-card statement, review it by reply, then confirm.**
   Owner asked to start a statement by emailing it in, get the extraction back,
   edit it, and send a final version to be reconciled.

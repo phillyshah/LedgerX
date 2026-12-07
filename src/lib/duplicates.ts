@@ -41,37 +41,25 @@ export async function findExpenseDuplicates({
 }): Promise<ExpenseDuplicate[]> {
   if (!householdId || total == null || !Number.isFinite(total) || !expenseDate) return [];
 
-  // ±1 day window around the candidate date. Parse via .split + Date()
+  // Validate the date shape before handing it to Postgres. Parse via .split
   // so we never trip on UTC off-by-one — see CLAUDE.md.
   const [y, m, d] = expenseDate.split('-').map(Number);
   if (!y || !m || !d) return [];
-  const center = new Date(y, m - 1, d);
-  const startD = new Date(center); startD.setDate(center.getDate() - 1);
-  const endD = new Date(center); endD.setDate(center.getDate() + 1);
-  const fmt = (dt: Date) =>
-    `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 
-  let query = supabase
-    .from('expenses')
-    .select('id, expense_date, vendor, total')
-    .eq('household_id', householdId)
-    .eq('total', total)
-    .gte('expense_date', fmt(startD))
-    .lte('expense_date', fmt(endD));
-
-  if (vendor && vendor.trim()) {
-    // Case-insensitive vendor match. Empty vendor → match any (still
-    // requires same total + date window, which is enough signal).
-    query = query.ilike('vendor', vendor.trim());
-  }
-
-  if (excludeId) {
-    query = query.neq('id', excludeId);
-  }
-
-  const { data, error } = await query.limit(5);
+  // Household-wide on purpose (a housemate may already have filed the same
+  // receipt), but through an RPC: members can no longer SELECT each other's
+  // expenses directly (security review S2). The function checks membership,
+  // applies the same ±1 day / same total / case-insensitive vendor rule, and
+  // returns at most 5 rows.
+  const { data, error } = await supabase.rpc('find_expense_duplicates' as never, {
+    p_household_id: householdId,
+    p_total: total,
+    p_date: expenseDate,
+    p_vendor: vendor && vendor.trim() ? vendor.trim() : null,
+    p_exclude_id: excludeId ?? null,
+  } as never);
   if (error || !data) return [];
-  return data as ExpenseDuplicate[];
+  return data as unknown as ExpenseDuplicate[];
 }
 
 /**

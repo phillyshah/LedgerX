@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Bell } from 'lucide-react';
 import { useT } from '../hooks/useT';
-import { hasUnreadReleases, LAST_SEEN_KEY } from '../i18n/releaseNotes';
+import { hasUnreadReleases, LAST_SEEN_KEY } from '../i18n/releaseNotesMeta';
 
 interface BellButtonProps {
   onClick: () => void;

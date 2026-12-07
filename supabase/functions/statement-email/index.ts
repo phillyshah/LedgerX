@@ -27,7 +27,7 @@
  */
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -359,16 +359,46 @@ cancelar                                <span style="color:#94a3b8;">(descarta)<
   return lang === "pt-BR" ? pt : en;
 }
 
-async function sendMail(to: string, subject: string, html: string): Promise<void> {
+async function sendMail(to: string, subject: string, html: string): Promise<boolean> {
   const key = Deno.env.get("RESEND_API_KEY");
-  if (!key) { console.log("[statement-email] RESEND_API_KEY missing — not sending"); return; }
+  if (!key) { log("mail-skipped", { reason: "no-resend-key" }); return false; }
   const from = Deno.env.get("NOTIFICATION_FROM_EMAIL") ?? "LedgerX <notifications@ledger.90ten.life>";
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from, to, subject, html }),
-  });
-  if (!res.ok) console.error(`[statement-email] Resend failed ${res.status}: ${await res.text()}`);
+  // A relay failure must never undo (or fail) work that is already committed —
+  // the statement exists whether or not the confirmation mail goes out.
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from, to, subject, html }),
+    });
+    if (!res.ok) { log("mail-failed", { status: res.status }); return false; }
+    return true;
+  } catch {
+    log("mail-failed", { status: "network" });
+    return false;
+  }
+}
+
+// Structured, content-free operational logging (security review S3): no
+// addresses, subjects, draft tokens, bodies or provider responses — just an
+// event name, a correlation id derived from the message, and counts/status.
+// Module-level for brevity; an isolate may interleave requests, so treat it as
+// a best-effort tag, not an exact join key.
+let correlationId = "-";
+function log(event: string, fields: Record<string, unknown> = {}): void {
+  console.log(JSON.stringify({ fn: "statement-email", event, cid: correlationId, ...fields }));
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 // ── OCR / ingestion helpers ───────────────────────────────────────────────────
@@ -394,8 +424,7 @@ async function runStatementOcr(
     }),
   });
   if (!res.ok) {
-    const detail = (await res.text()).slice(0, 300);
-    console.error(`[statement-email] extract-statement ${res.status}: ${detail}`);
+    log("ocr-failed", { status: res.status });
     return { items: [], error: `OCR failed (${res.status})` };
   }
   const json = await res.json().catch(() => ({}));
@@ -423,13 +452,21 @@ function extFor(mime: string, filename: string): string {
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 200, headers: corsHeaders });
 
-  const json = (b: unknown, status = 200) =>
-    new Response(JSON.stringify(b), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+  const json = (b: unknown, status = 200) => {
+    const r = (b ?? {}) as Record<string, unknown>;
+    const outcome = String(r.result ?? (r.confirmed ? "confirmed" : r.duplicate ? "duplicate" : r.error ? "error" : "handled"));
+    return new Response(JSON.stringify(b), {
+      status,
+      headers: { ...corsHeaders, "Content-Type": "application/json", "X-Outcome": outcome },
+    });
+  };
 
   try {
     const payload = await req.json();
     const secret = Deno.env.get("INBOUND_EMAIL_SECRET");
-    if (!secret || payload?.secret !== secret) return json({ error: "Unauthorized" }, 401);
+    if (!secret || typeof payload?.secret !== "string" || !timingSafeEqual(payload.secret, secret)) {
+      return json({ error: "Unauthorized" }, 401);
+    }
 
     const supabase = createClient(
       Deno.env.get("SUPABASE_URL")!,
@@ -442,30 +479,56 @@ Deno.serve(async (req: Request) => {
     const body = String(payload.body_text ?? payload.body_html ?? "");
     const attachments: Attachment[] = Array.isArray(payload.attachments) ? payload.attachments : [];
 
-    const { data: userId } = await supabase.rpc("resolve_sender_email", { p_email: senderAddress });
-    if (!userId) { console.log(`[statement-email] unresolved sender ${senderAddress}`); return json({ ok: true, matched: false }); }
+    // Durable ingestion key: the Message-ID when there is one, else a digest
+    // of the message. A redelivery of something already processed is a no-op.
+    const messageKey = typeof payload.message_id === "string" && payload.message_id.trim()
+      ? `mid:${payload.message_id.trim().replace(/^<|>$/g, "")}`
+      : `sha:${await sha256Hex(`${senderAddress}\n${subject}\n${body}\n${attachments.length}`)}`;
+    correlationId = (await sha256Hex(messageKey)).slice(0, 12);
 
-    // Full admins only. inbound-email already checks this before routing here;
-    // re-checking means the function is still safe if it is ever called directly.
+    const { data: seen } = await supabase
+      .from("statement_email_ingest").select("outcome").eq("message_key", messageKey).maybeSingle();
+    if (seen) { log("duplicate-delivery", { outcome: seen.outcome }); return json({ ok: true, duplicate: true }); }
+
+    const { data: userId } = await supabase.rpc("resolve_sender_email", { p_email: senderAddress });
+    if (!userId) { log("unresolved-sender"); return json({ ok: true, matched: false }); }
+
+    // Full admins only. inbound-email already checks this (and that the
+    // sender passed mail authentication) before routing here; re-checking
+    // keeps this function safe if it is ever called directly.
     const { data: roleRow } = await supabase
       .from("user_roles").select("is_admin").eq("user_id", userId).maybeSingle();
-    if (!roleRow?.is_admin) { console.log(`[statement-email] non-admin ${senderAddress} — ignoring`); return json({ ok: true, matched: false }); }
+    if (!roleRow?.is_admin) { log("not-admin"); return json({ ok: true, matched: false }); }
+    if (payload.sender_authenticated !== true) { log("sender-not-authenticated"); return json({ ok: true, matched: false }); }
 
     const { data: profile } = await supabase
       .from("user_profiles").select("preferred_language").eq("id", userId).maybeSingle();
     const lang: Lang = profile?.preferred_language === "pt-BR" ? "pt-BR" : "en";
 
     const token = tokenFromSubject(subject);
-    return token
+    const res = token
       ? await handleReply(supabase, { token, senderAddress, subject, body, userId, lang }, json)
       : await handleKickoff(supabase, { senderAddress, subject, body, attachments, userId, lang }, json);
+
+    // Record the message only once its effect is committed. 5xx responses are
+    // left unrecorded so the poller's retry gets a clean second attempt.
+    if (res.status < 500) {
+      const outcome = (res.headers.get("X-Outcome") ?? "handled").slice(0, 40);
+      await supabase.from("statement_email_ingest")
+        .upsert({ message_key: messageKey, outcome }, { onConflict: "message_key", ignoreDuplicates: true });
+    }
+    return res;
   } catch (err) {
-    console.error("[statement-email] error:", err);
-    return json({ error: String(err) }, 500);
+    log("error", { kind: err instanceof Error ? err.name : "unknown" });
+    return json({ error: "internal error" }, 500);
   }
 });
 
-type DB = ReturnType<typeof createClient>;
+// Untyped schema (no generated types for edge functions); the explicit
+// generics stop the client degrading every table to `never`.
+// deno-lint-ignore no-explicit-any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type DB = SupabaseClient<any, "public", any>;
 type Json = (b: unknown, status?: number) => Response;
 
 /** The columns of statement_email_drafts this function actually reads. */
@@ -482,6 +545,8 @@ interface DraftRow {
   line_items: LineItem[];
   status: "draft" | "confirmed" | "cancelled" | "error";
   expires_at: string;
+  revision: number;
+  statement_id: string | null;
 }
 
 async function resolveHouseholds(supabase: DB, names: string[]): Promise<{ ids: string[]; missing: string[] }> {
@@ -540,7 +605,7 @@ async function handleKickoff(
   const bytes = Uint8Array.from(atob(source.data), (c) => c.charCodeAt(0));
   const { error: upErr } = await supabase.storage.from("receipts")
     .upload(path, bytes, { contentType: source.content_type, upsert: false });
-  if (upErr) console.error(`[statement-email] upload failed: ${upErr.message}`);
+  if (upErr) log("upload-failed");
 
   const fallbackYear = d.periodStart ? parseInt(d.periodStart.slice(0, 4), 10) : undefined;
   let items: LineItem[] = [];
@@ -575,7 +640,7 @@ async function handleKickoff(
     file_mime: source.content_type, source_type: sourceType,
     line_items: items, status: "draft",
   });
-  if (insErr) { console.error(`[statement-email] draft insert failed: ${insErr.message}`); return json({ error: insErr.message }, 500); }
+  if (insErr) { log("draft-insert-failed"); return json({ error: "draft insert failed" }, 500); }
 
   await sendDraftEmail(supabase, {
     to: senderAddress, token, lang,
@@ -583,8 +648,8 @@ async function handleKickoff(
     items, notes: buildNotes(lang, { ingestError, missing, unknown: d.unknown, pageCount: images.length }),
   });
 
-  console.log(`[statement-email] draft ${token} created items=${items.length} src=${sourceType}`);
-  return json({ ok: true, matched: true, token, items: items.length });
+  log("draft-created", { items: items.length, src: sourceType });
+  return json({ ok: true, matched: true, result: "draft-created", items: items.length });
 }
 
 function buildNotes(
@@ -674,7 +739,8 @@ async function handleReply(
   }
 
   if (new Date(draft.expires_at).getTime() < Date.now()) {
-    await supabase.from("statement_email_drafts").update({ status: "cancelled", updated_at: new Date().toISOString() }).eq("id", draft.id);
+    await supabase.from("statement_email_drafts").update({ status: "cancelled" })
+      .eq("id", draft.id).eq("status", "draft");
     await sendMail(senderAddress, lang === "pt-BR" ? "Rascunho expirado" : "Draft expired",
       shell(lang === "pt-BR" ? "Rascunho expirado" : "Draft expired",
         `<p style="margin:0;">${lang === "pt-BR"
@@ -687,8 +753,13 @@ async function handleReply(
   const d = parseDirectives(body, fallbackYear);
 
   if (d.cancel) {
-    await supabase.from("statement_email_drafts")
-      .update({ status: "cancelled", updated_at: new Date().toISOString() }).eq("id", draft.id);
+    // Only an OPEN draft at the revision we read can be cancelled, so a
+    // cancel racing a confirm leaves exactly one terminal state.
+    const { data: cancelled } = await supabase.from("statement_email_drafts")
+      .update({ status: "cancelled" })
+      .eq("id", draft.id).eq("status", "draft").eq("revision", draft.revision)
+      .select("id");
+    if (!cancelled?.length) return await staleReply(supabase, draft.id, senderAddress, lang, json);
     await sendMail(senderAddress, lang === "pt-BR" ? "Rascunho descartado" : "Draft discarded",
       shell(lang === "pt-BR" ? "Rascunho descartado" : "Draft discarded",
         `<p style="margin:0;">${lang === "pt-BR"
@@ -750,18 +821,23 @@ async function handleReply(
     }
   }
 
-  await supabase.from("statement_email_drafts").update({
+  // Optimistic concurrency: apply the edit only to the revision these line
+  // numbers were resolved against. Two replies processed at once cannot
+  // silently overwrite each other.
+  const { data: saved, error: saveErr } = await supabase.from("statement_email_drafts").update({
     card_label: cardLabel, period_start: periodStart, period_end: periodEnd,
-    household_ids: householdIds, line_items: next, updated_at: new Date().toISOString(),
-  }).eq("id", draft.id);
+    household_ids: householdIds, line_items: next,
+  }).eq("id", draft.id).eq("status", "draft").eq("revision", draft.revision).select("id");
+  if (saveErr) { log("draft-update-failed"); return json({ error: "draft update failed" }, 500); }
+  if (!saved?.length) return await staleReply(supabase, draft.id, senderAddress, lang, json);
 
   await sendDraftEmail(supabase, {
     to: senderAddress, token, lang, items: next, notes,
     draft: { card_label: cardLabel, period_start: periodStart, period_end: periodEnd, household_ids: householdIds },
   });
 
-  console.log(`[statement-email] draft ${token} updated items=${next.length}`);
-  return json({ ok: true, matched: true, token, items: next.length });
+  log("draft-updated", { items: next.length });
+  return json({ ok: true, matched: true, result: "draft-updated", items: next.length });
 }
 
 // ── Finalize: draft becomes a real statement ──────────────────────────────────
@@ -775,51 +851,42 @@ async function finalize(
 ): Promise<Response> {
   const { draft, cardLabel, periodStart, periodEnd, householdIds, items, senderAddress, lang, token } = o;
 
-  // uploaded_by must be set explicitly: the column default and the
-  // statements_set_uploaded_by trigger both read auth.uid(), which is NULL
-  // under the service role, and the column is NOT NULL.
-  const { data: statement, error: stErr } = await supabase
-    .from("credit_card_statements").insert({
-      uploaded_by: draft.user_id,
-      card_label: cardLabel,
-      period_start: periodStart, period_end: periodEnd,
-      file_path: draft.file_path ?? "pending",
-      file_mime: draft.file_mime,
-      source_type: draft.source_type,
-      status: "ready",
-    }).select("id").single();
+  // One transaction (security review S4): statement + every line item + every
+  // household tag + the draft's terminal state, under a row lock, at the
+  // revision the admin confirmed, with admin rights re-checked. Idempotent —
+  // a redelivered "confirm" returns the statement the first one created.
+  const { data: statementId, error: promoteErr } = await supabase.rpc("promote_statement_email_draft", {
+    p_draft_id: draft.id,
+    p_actor: draft.user_id,
+    p_revision: draft.revision,
+    p_card_label: cardLabel,
+    p_period_start: periodStart,
+    p_period_end: periodEnd,
+    p_household_ids: householdIds,
+    p_line_items: items,
+  });
 
-  if (stErr || !statement) {
-    console.error(`[statement-email] statement insert failed: ${stErr?.message}`);
-    await supabase.from("statement_email_drafts")
-      .update({ status: "error", error_message: stErr?.message ?? "insert failed", updated_at: new Date().toISOString() })
-      .eq("id", draft.id);
-    await sendMail(senderAddress, lang === "pt-BR" ? "Falha ao salvar" : "Couldn't save",
-      shell(lang === "pt-BR" ? "Falha ao salvar" : "Couldn't save",
-        `<p style="margin:0;">${lang === "pt-BR"
-          ? "Algo deu errado ao salvar o extrato. Nada foi criado."
-          : "Something went wrong saving the statement. Nothing was created."}</p>`));
-    return json({ error: stErr?.message }, 500);
+  if (promoteErr || !statementId) {
+    const code = String(promoteErr?.message ?? "");
+    log("promote-failed", { code: code.slice(0, 40) });
+    if (code.includes("draft_stale") || code.includes("draft_not_open")) {
+      return await staleReply(supabase, draft.id, senderAddress, lang, json);
+    }
+    if (/invalid_line_item|no_line_items|card_label_required|period_reversed|unknown_household|draft_expired|not_authorized/.test(code)) {
+      // Terminal input problem: nothing was written. Tell the admin; the
+      // draft stays open so they can fix it and confirm again.
+      await sendMail(senderAddress, lang === "pt-BR" ? "Não foi possível confirmar" : "Couldn't confirm",
+        shell(lang === "pt-BR" ? "Não foi possível confirmar" : "Couldn't confirm",
+          `<p style="margin:0;">${lang === "pt-BR"
+            ? "Algum lançamento ou dado do extrato é inválido. Nada foi salvo — corrija e responda <strong>confirmar</strong> de novo."
+            : "A line item or statement detail is invalid. Nothing was saved — fix it and reply <strong>confirm</strong> again."}</p>`));
+      return json({ ok: true, matched: true, result: "confirm-rejected" });
+    }
+    // Anything else is transient: nothing was written (the function rolls
+    // back as a unit), so a 5xx lets the poller retry the same message.
+    return json({ error: "promotion failed" }, 500);
   }
-
-  const { error: liErr } = await supabase.from("statement_line_items").insert(
-    items.map((it) => ({
-      statement_id: statement.id, line_date: it.date,
-      description: it.description, amount: it.amount, currency: "USD",
-    })));
-  if (liErr) console.error(`[statement-email] line items failed: ${liErr.message}`);
-
-  if (householdIds.length) {
-    const { error: hhErr } = await supabase.from("statement_households")
-      .insert(householdIds.map((h) => ({ statement_id: statement.id, household_id: h })));
-    if (hhErr) console.error(`[statement-email] households failed: ${hhErr.message}`);
-  }
-
-  await supabase.from("statement_email_drafts").update({
-    status: "confirmed", statement_id: statement.id,
-    card_label: cardLabel, period_start: periodStart, period_end: periodEnd,
-    household_ids: householdIds, line_items: items, updated_at: new Date().toISOString(),
-  }).eq("id", draft.id);
+  const statement = { id: statementId as string };
 
   const appUrl = Deno.env.get("APP_URL") ?? "https://ledger.90ten.life";
   const names = await householdNames(supabase, householdIds);
@@ -834,6 +901,24 @@ async function finalize(
      <a href="${appUrl}" style="display:inline-block;background:linear-gradient(135deg,#059669,#0d9488);color:#fff;font-weight:600;text-decoration:none;padding:12px 24px;border-radius:10px;">${
        lang === "pt-BR" ? "Abrir o LedgerX →" : "Open LedgerX →"}</a>`));
 
-  console.log(`[statement-email] draft ${token} CONFIRMED statement=${statement.id} items=${items.length}`);
-  return json({ ok: true, matched: true, confirmed: true, statement_id: statement.id });
+  log("confirmed", { items: items.length });
+  return json({ ok: true, matched: true, confirmed: true, result: "confirmed", statement_id: statement.id });
+}
+
+// The draft moved on (another reply, a confirm, or a cancel landed first).
+// Re-read it and say what happened instead of guessing.
+async function staleReply(supabase: DB, draftId: string, to: string, lang: Lang, json: Json): Promise<Response> {
+  const { data } = await supabase.from("statement_email_drafts").select("status").eq("id", draftId).maybeSingle();
+  const status = (data as { status?: string } | null)?.status ?? "draft";
+  const msg = status === "confirmed"
+    ? (lang === "pt-BR" ? "Esse extrato já foi confirmado e salvo." : "That statement was already confirmed and saved.")
+    : status === "cancelled"
+      ? (lang === "pt-BR" ? "Esse rascunho já foi descartado." : "That draft was already discarded.")
+      : (lang === "pt-BR"
+        ? "O rascunho mudou enquanto eu lia sua resposta. Confira o e-mail mais recente e responda de novo."
+        : "The draft changed while I was reading your reply. Check the latest draft email and reply again.");
+  await sendMail(to, lang === "pt-BR" ? "Nada a fazer" : "Nothing to do",
+    shell(lang === "pt-BR" ? "Nada a fazer" : "Nothing to do", `<p style="margin:0;">${msg}</p>`));
+  log("stale", { status });
+  return json({ ok: true, matched: true, result: "stale-" + status });
 }

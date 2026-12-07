@@ -2,12 +2,13 @@ import { useState, lazy, Suspense } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useT } from '../hooks/useT';
 import { Eye, EyeOff, HelpCircle, ArrowLeft } from 'lucide-react';
-import { HelpModal } from './HelpModal';
-import { LoginWhatsNewModal } from './LoginWhatsNewModal';
 import { LogoText } from './LogoText';
 import { LANGUAGES, type Language } from '../i18n';
 import { APP_VERSION } from '../version';
 
+// Opened on demand only — keeps the 40 kB release-note archive off the login bootstrap.
+const HelpModal = lazy(() => import('./HelpModal').then(m => ({ default: m.HelpModal })));
+const LoginWhatsNewModal = lazy(() => import('./LoginWhatsNewModal').then(m => ({ default: m.LoginWhatsNewModal })));
 const WalkthroughModal = lazy(() => import('./WalkthroughModal').then(m => ({ default: m.WalkthroughModal })));
 
 export function AuthForm() {
@@ -266,14 +267,14 @@ export function AuthForm() {
         </div>
       </div>
 
-      {showHelp && <HelpModal onClose={() => setShowHelp(false)} />}
-      {showWhatsNew && (
-        <LoginWhatsNewModal
-          onClose={() => setShowWhatsNew(false)}
-          language={preferredLanguage}
-        />
-      )}
       <Suspense fallback={null}>
+        {showHelp && <HelpModal onClose={() => setShowHelp(false)} />}
+        {showWhatsNew && (
+          <LoginWhatsNewModal
+            onClose={() => setShowWhatsNew(false)}
+            language={preferredLanguage}
+          />
+        )}
         {showTour && <WalkthroughModal onClose={() => setShowTour(false)} />}
       </Suspense>
     </div>

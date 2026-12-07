@@ -1,10 +1,10 @@
 import type { InvoiceOCRData } from '../types/invoice';
+import { userFunctionHeaders } from './supabase';
 import { pdfFirstPageToJpeg } from './pdfToImage';
 import { forceOcrYear } from './ocrYearFix';
 import { todayDateString } from './dateUtils';
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
-const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
 /**
  * Converts a File to a base64 string (without the data URL prefix).
@@ -36,10 +36,7 @@ export async function scanInvoice(imageFile: File): Promise<InvoiceOCRData> {
 
   const response = await fetch(`${SUPABASE_URL}/functions/v1/extract-invoice`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-    },
+    headers: await userFunctionHeaders(),
     // Local date, not UTC — matches extract-receipt's convention so the
     // server-side year guard isn't skewed by the caller's UTC offset.
     body: JSON.stringify({ image: base64, today: todayDateString() }),
