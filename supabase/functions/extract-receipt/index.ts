@@ -1,6 +1,31 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
+// ── Model selection ───────────────────────────────────────────────────────────
+// gpt-4o-mini and gpt-4o, which every OCR path here used until v13.28, are
+// DEPRECATED and shut down 2027-01-14. OpenAI's named replacement is
+// gpt-6-luna. Verified on the deprecations page 2026-12-31.
+//
+// Read from env so the next swap is a secret change, not five hand-pasted
+// edge functions. Set OPENAI_MODEL_PRIMARY / OPENAI_MODEL_FALLBACK to
+// override; the defaults below are what ships.
+//
+// Why this pair. gpt-6-luna is OpenAI's own replacement and the cheapest
+// option ($0.10/$0.50 per 1M vs gpt-4o-mini's $0.15/$0.60), but the vision
+// guide documents image tokenization for gpt-6-astra, NOT for gpt-6-luna, so
+// its per-image cost is an inference from the family's 1.2x patch multiplier
+// rather than something confirmed. gpt-5.6-luna IS fully documented
+// (patch-based, 1.2x, $0.20/$1.20) and is the fallback, so if gpt-6-luna
+// turns out to mishandle an image the existing retry loop covers it.
+//
+// Cost note worth keeping: gpt-4o-mini was never cheap for images. It billed
+// them at 2833 base + 5667/tile, 33x gpt-4o's 85 + 170, which made the
+// 10-page statement path cost the SAME on both models (~$0.04). Both new
+// models are patch-based and roughly 5-11x cheaper per statement.
+const MODEL_PRIMARY = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-6-luna";
+const MODEL_FALLBACK = Deno.env.get("OPENAI_MODEL_FALLBACK") ?? "gpt-5.6-luna";
+const MODELS = [MODEL_PRIMARY, MODEL_FALLBACK];
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -283,7 +308,7 @@ Deno.serve(async (req: Request) => {
     const imageDataUrl = `data:${mimeType};base64,${image}`;
 
     // Try gpt-4o-mini first, fall back to gpt-4o on failure
-    const models = ["gpt-4o-mini", "gpt-4o"];
+    const models = MODELS;
     const errors: Record<string, string> = {};
 
     for (const model of models) {

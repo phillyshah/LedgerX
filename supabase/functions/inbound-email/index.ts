@@ -36,6 +36,13 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
+// Model selection — see extract-receipt for the full rationale. gpt-4o-mini
+// and gpt-4o shut down 2027-01-14; these are env-overridable so the next
+// swap is a secret change rather than five hand-pasted edge functions.
+const MODEL_PRIMARY = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-6-luna";
+const MODEL_FALLBACK = Deno.env.get("OPENAI_MODEL_FALLBACK") ?? "gpt-5.6-luna";
+const MODELS = [MODEL_PRIMARY, MODEL_FALLBACK];
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -203,6 +210,43 @@ async function logOcrFailure(label: string, resp: Response): Promise<Record<stri
   return {};
 }
 
+/**
+ * POSTs a chat completion, trying MODEL_PRIMARY and then MODEL_FALLBACK.
+ *
+ * Until v13.28 this file had no fallback at all: one non-OK response returned
+ * {} and the user got a blank form, with a single log line as the only trace.
+ * That is the quietest failure mode in the app and it sits on the busiest
+ * path, which is exactly where a second attempt earns its keep while the
+ * model is being migrated. The retry only fires on failure, so the happy path
+ * is still one request and costs the same as before.
+ */
+async function callChat(
+  apiKey: string,
+  label: string,
+  payload: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  for (const model of MODELS) {
+    const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model, ...payload }),
+    });
+    if (!resp.ok) {
+      await logOcrFailure(`${label} (${model})`, resp);
+      continue;
+    }
+    const json = await resp.json();
+    try {
+      return JSON.parse(json.choices[0].message.content);
+    } catch {
+      // Unparseable JSON is a model problem too, so the fallback gets a turn
+      // rather than the caller silently receiving {}.
+      log("ocr-unparseable", { label, model });
+    }
+  }
+  return {};
+}
+
 async function runReceiptOCR(
   apiKey: string,
   base64Data: string,
@@ -210,40 +254,28 @@ async function runReceiptOCR(
   todayIso: string,
 ): Promise<Record<string, unknown>> {
   const dataUrl = `data:${contentType};base64,${base64Data}`;
-  const resp = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: "gpt-4o-mini",
-      max_tokens: 200,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "user",
-          content: [
-            {
-              type: "text",
-              text: `Extract from this receipt image as JSON:
+  return await callChat(apiKey, "receipt image OCR", {
+    max_tokens: 200,
+    response_format: { type: "json_object" },
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: `Extract from this receipt image as JSON:
 - vendor_name: store or business name
 - total_amount: total as a number (e.g. 42.50)
 - transaction_date: the purchase date
 - handwritten_notes: any handwritten text (null if none)
 ${dateRule(todayIso)}
 Use null for any field you cannot determine.`,
-            },
-            { type: "image_url", image_url: { url: dataUrl, detail: "low" } },
-          ],
-        },
-      ],
-    }),
+          },
+          { type: "image_url", image_url: { url: dataUrl, detail: "low" } },
+        ],
+      },
+    ],
   });
-  if (!resp.ok) return await logOcrFailure("receipt image OCR", resp);
-  const json = await resp.json();
-  try {
-    return JSON.parse(json.choices[0].message.content);
-  } catch {
-    return {};
-  }
 }
 
 // ── Inline body extractors ────────────────────────────────────────────────────
@@ -254,17 +286,13 @@ async function runReceiptTextExtraction(
   text: string,
   todayIso: string,
 ): Promise<Record<string, unknown>> {
-  const resp = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: "gpt-4o-mini",
-      max_tokens: 200,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "user",
-          content: `Extract from this forwarded receipt email body as JSON:
+  return await callChat(apiKey, "receipt body-text extraction", {
+    max_tokens: 200,
+    response_format: { type: "json_object" },
+    messages: [
+      {
+        role: "user",
+        content: `Extract from this forwarded receipt email body as JSON:
 - vendor_name: store or business name
 - total_amount: total as a number (e.g. 42.50)
 - transaction_date: the purchase date
@@ -274,17 +302,9 @@ Use null for any field you cannot determine.
 
 EMAIL BODY:
 ${text.slice(0, 8000)}`,
-        },
-      ],
-    }),
+      },
+    ],
   });
-  if (!resp.ok) return await logOcrFailure("receipt body-text extraction", resp);
-  const json = await resp.json();
-  try {
-    return JSON.parse(json.choices[0].message.content);
-  } catch {
-    return {};
-  }
 }
 
 async function runInvoiceTextExtraction(
@@ -292,17 +312,13 @@ async function runInvoiceTextExtraction(
   text: string,
   todayIso: string,
 ): Promise<Record<string, unknown>> {
-  const resp = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: "gpt-4o-mini",
-      max_tokens: 400,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "user",
-          content: `Extract from this forwarded invoice email body as JSON:
+  return await callChat(apiKey, "invoice body-text extraction", {
+    max_tokens: 400,
+    response_format: { type: "json_object" },
+    messages: [
+      {
+        role: "user",
+        content: `Extract from this forwarded invoice email body as JSON:
 - vendor_name: business issuing the invoice
 - invoice_number: invoice or reference number
 - total_amount: total amount due as a number
@@ -314,17 +330,9 @@ Use null for any field you cannot determine.
 
 EMAIL BODY:
 ${text.slice(0, 8000)}`,
-        },
-      ],
-    }),
+      },
+    ],
   });
-  if (!resp.ok) return await logOcrFailure("invoice body-text extraction", resp);
-  const json = await resp.json();
-  try {
-    return JSON.parse(json.choices[0].message.content);
-  } catch {
-    return {};
-  }
 }
 
 // Strip HTML tags (and script/style blocks) to a readable plain-text version.
@@ -358,20 +366,16 @@ async function runInvoiceOCR(
   todayIso: string,
 ): Promise<Record<string, unknown>> {
   const dataUrl = `data:${contentType};base64,${base64Data}`;
-  const resp = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: "gpt-4o-mini",
-      max_tokens: 400,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "user",
-          content: [
-            {
-              type: "text",
-              text: `Extract from this invoice image or PDF as JSON:
+  return await callChat(apiKey, "invoice image OCR", {
+    max_tokens: 400,
+    response_format: { type: "json_object" },
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: `Extract from this invoice image or PDF as JSON:
 - vendor_name: business issuing the invoice
 - invoice_number: invoice or reference number
 - total_amount: total amount due as a number
@@ -380,20 +384,12 @@ async function runInvoiceOCR(
 - description: brief description of services/goods
 ${dateRule(todayIso)}
 Use null for any field you cannot determine.`,
-            },
-            { type: "image_url", image_url: { url: dataUrl, detail: "low" } },
-          ],
-        },
-      ],
-    }),
+          },
+          { type: "image_url", image_url: { url: dataUrl, detail: "low" } },
+        ],
+      },
+    ],
   });
-  if (!resp.ok) return await logOcrFailure("invoice image OCR", resp);
-  const json = await resp.json();
-  try {
-    return JSON.parse(json.choices[0].message.content);
-  } catch {
-    return {};
-  }
 }
 
 // ── Structured, content-free logging (security review S3) ───────────────────

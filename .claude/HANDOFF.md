@@ -7,6 +7,52 @@ substantial session.
 ## Current state
 
 - **Version `v13.27`** (`src/version.ts` / `package.json`).
+- **🔴 v13.28 — EVERY OCR model was being shut down on 2027-01-14. Migrated.**
+  Owner asked for a cost review. Cost turned out not to be the problem; the
+  shutdown date was. Verified on OpenAI's deprecations page 2026-12-31:
+  `gpt-4o` and `gpt-4o-mini` (the only two models this app used, primary and
+  fallback, across all five OCR functions) are **Deprecated, shutdown
+  2027-01-14, recommended replacement `gpt-6-luna`**.
+  - **How it would have failed matters.** In-app scans return a visible
+    `502 All models failed`. But `inbound-email` swallows a model error and
+    writes `prefilled = {}`, so emailed receipts would have produced blank
+    forms with one log line — the same silent shape as the v13.9 bug that hid
+    for a month.
+  - **Models now come from env**, `OPENAI_MODEL_PRIMARY` /
+    `OPENAI_MODEL_FALLBACK`, in all five functions. The next swap is a secret
+    change, not five hand-pasted edge functions. Defaults:
+    **`gpt-6-luna`** primary, **`gpt-5.6-luna`** fallback.
+  - **Why that pair.** `gpt-6-luna` is OpenAI's named replacement and the
+    cheapest option ($0.10/$0.50 per 1M). ⚠️ **But the vision guide documents
+    image tokenization for `gpt-6-astra`, NOT `gpt-6-luna`** — its per-image
+    cost is inferred from the family's 1.2x patch multiplier, not confirmed.
+    `gpt-5.6-luna` IS fully documented (patch-based, 1.2x, $0.20/$1.20) and
+    sits behind it, so a vision surprise on the primary is caught by the
+    retry rather than by a user.
+  - **`inbound-email` had no fallback at all** — four hardcoded single-shot
+    calls. They now share a `callChat()` helper that tries primary then
+    fallback. Without this the rationale above did not hold on the busiest
+    path. The retry only fires on failure, so the happy path still costs one
+    request.
+  - **The cost finding worth remembering: `gpt-4o-mini` was never cheap for
+    images.** It billed them at 2833 base + 5667/tile — **33x** `gpt-4o`'s
+    85 + 170. On the 10-page `detail:"high"` statement path that made the two
+    models cost the SAME (~$0.040 each), so the "cheap primary, pricey
+    fallback" mental model was simply wrong there. Measured per document on
+    the old models: receipt $0.00055, statement $0.0395 — one statement cost
+    as much as 73 receipts. New models: ~5x cheaper per statement on
+    `gpt-5.6-luna`, ~11x on `gpt-6-luna`.
+  - Also true and easy to get wrong: at `detail:"low"` the image cost is a
+    FLAT token count regardless of dimensions, so compressing receipt images
+    further saved nothing on the old models. On the new patch-based models
+    dimensions do matter a little.
+  - `tests/modelSelection.test.ts` (4 assertions) fails the build if any
+    shut-down model name returns, if a function stops reading the env var, if
+    the five defaults drift apart, or if a call site hardcodes a model again.
+  - **Chat Completions + `image_url` still works** on the gpt-6 models, so
+    this was a model-string swap, not an API rewrite.
+  - ⏳ **Unverified**: no real receipt has been scanned on the new models.
+    Extraction quality is the open risk, not cost. Check the first few scans.
 - **v13.27 — `inbound-email` must have Verify JWT OFF.** It had been on, so
   the gateway 401'd every poller handoff (the poller sends the shared
   `INBOUND_EMAIL_SECRET`, not a JWT) from Nov 21 until Dec 7 2026: no
