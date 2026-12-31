@@ -6,6 +6,24 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Manual edge-function deploy. Two reasons this exists:
+  #
+  #   1. Bootstrap. The job below deploys only what a push CHANGED, so any
+  #      function already sitting on main when the automation arrived has
+  #      never been deployed by it — v13.28's five OCR functions are exactly
+  #      that case. Without a manual trigger the only fix is pasting them
+  #      into the dashboard by hand, which is what this whole job replaces.
+  #   2. Re-deploy. After a failed run, a rotated secret, or a verify_jwt
+  #      change, you want a button rather than an empty commit.
+  #
+  # Deliberately does NOT touch the frontend: a dispatch runs verify and the
+  # edge-function job, nothing else.
+  workflow_dispatch:
+    inputs:
+      functions:
+        description: 'Edge functions to deploy: "all", or a space-separated list (e.g. "extract-receipt inbound-email").'
+        required: true
+        default: all
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -74,6 +92,10 @@ jobs:
       SITE: /var/www/ledger.90ten.life
       RELEASES: /var/www/ledger-releases
     steps:
+      # Source is needed for scripts/poll_email_inbox.py below. dist/ still
+      # comes from the artifact, so this does not reintroduce a second build.
+      - uses: actions/checkout@v4
+
       # Ships the exact bundle that passed verification — no second build.
       - uses: actions/download-artifact@v4
         with:
@@ -129,4 +151,128 @@ jobs:
             echo "::warning::$SITE is not a symlink — deploying in place (non-atomic). See HANDOFF.md to enable atomic releases."
             retry rsync -az --delete dist/ "vps:$SITE/" || {
               echo "::error::rsync failed after 3 attempts — production was NOT updated"; exit 1; }
+          fi
+
+      # ── VPS poller ─────────────────────────────────────────────────────────
+      # scripts/poll_email_inbox.py was a hand-copied file for its whole life,
+      # and that cost real outages: v13.9 shipped its VPS half and not its edge
+      # half, and PDF receipts came back blank for a month with nothing saying
+      # so. The repo is the source of truth (CLAUDE.md), so the box should
+      # follow it on every merge rather than whenever someone remembers.
+      #
+      # Runs AFTER the site switch on purpose: a poller problem must not keep
+      # the frontend from going live. It still fails the job loudly, because a
+      # silently stale poller is the exact failure this is here to end.
+      #
+      # Safe every push — rsync is a no-op when the file is unchanged, and cron
+      # picks the new file up on its next tick. There is no service to restart.
+      - name: Deploy the VPS poller
+        run: |
+          set -euo pipefail
+          retry() { for a in 1 2 3; do "$@" && return 0; echo "attempt $a failed"; sleep $((a*5)); done; return 1; }
+          retry rsync -az scripts/poll_email_inbox.py "vps:/opt/ledgerx/poll_email_inbox.py" || {
+            echo "::error::poller rsync failed — the VPS is still running the OLD script"; exit 1; }
+          # Compile it in the venv cron actually uses (not system python3 —
+          # that venv is where PyMuPDF and weasyprint live). A syntactically
+          # broken poller otherwise dies into a log nobody reads and email
+          # ingestion simply stops.
+          ssh vps '/opt/ledgerx/venv/bin/python3 -m py_compile /opt/ledgerx/poll_email_inbox.py' || {
+            echo "::error::poller does not compile on the VPS — email ingestion will stop"; exit 1; }
+          echo "Poller deployed and compiles."
+
+  # ── Supabase edge functions ───────────────────────────────────────────────
+  # Deploys only the functions whose source changed. Until now these were
+  # pasted into the dashboard by hand, which is how whatsapp-send spent weeks
+  # 401ing (its verify_jwt toggle was never flipped) and how v13.24 needed
+  # three separate manual steps.
+  #
+  # Side effect worth having: supabase/config.toml stops being decorative. The
+  # CLI reads verify_jwt from it, so the repo decides a function's JWT setting
+  # instead of whether somebody remembered a toggle.
+  #
+  # INERT until SUPABASE_ACCESS_TOKEN exists — it warns and skips, so merging
+  # this cannot break the deploy that already works.
+  edge-functions:
+    needs: verify
+    # The frontend `deploy` job stays push-only; only this one is dispatchable.
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      PROJECT_REF: bkxccrbfjoqtxbtekrgw   # not a secret; it ships in the bundle
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2          # HEAD^ is the previous main on a merge commit
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Pick the functions to deploy
+        id: pick
+        env:
+          # Compared as a boolean so the token value never enters the script.
+          HAS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN != '' }}
+          EVENT: ${{ github.event_name }}
+          INPUT_FNS: ${{ inputs.functions }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_TOKEN" != "true" ]; then
+            echo "::warning::SUPABASE_ACCESS_TOKEN is not set — edge functions were NOT deployed. Add the secret, or paste them in the dashboard."
+            echo "any=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            # An explicit ask wins over the diff: that is the whole point of
+            # the manual trigger. "all" is spelled out rather than implied by
+            # a blank box, so nobody redeploys 22 functions by accident.
+            if [ "$INPUT_FNS" = "all" ]; then
+              FNS=$(ls supabase/functions)
+            else
+              FNS="$INPUT_FNS"
+            fi
+            echo "Manual dispatch requested: ${FNS:-<none>}"
+          elif ! git rev-parse HEAD^ >/dev/null 2>&1; then
+            # No parent to diff against: deploy everything rather than silently
+            # deploying nothing, which is how repo and production drift apart.
+            FNS=$(ls supabase/functions)
+          elif git diff --name-only HEAD^ HEAD | grep -q '^supabase/config\.toml$'; then
+            # config.toml carries verify_jwt, and a stale toggle is the silent
+            # 401 this job exists to prevent — so redeploy all of them.
+            FNS=$(ls supabase/functions)
+            echo "config.toml changed — redeploying every function"
+          else
+            FNS=$(git diff --name-only HEAD^ HEAD | grep '^supabase/functions/' | cut -d/ -f3 | sort -u || true)
+          fi
+          echo "Selected: ${FNS:-<none>}"
+          if [ -z "$(printf '%s' "$FNS" | tr -d '[:space:]')" ]; then
+            echo "No edge function changed in this push."
+            echo "any=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "any=true" >> "$GITHUB_OUTPUT"
+          { echo "fns<<EOF"; echo "$FNS"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+
+      - name: Deploy
+        if: steps.pick.outputs.any == 'true'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          # Via env, not inline interpolation — an expression spliced straight
+          # into a shell loop is a code-injection shape, even when the values
+          # are repo-controlled.
+          FNS: ${{ steps.pick.outputs.fns }}
+        run: |
+          set -euo pipefail
+          FAILED=""
+          for fn in $FNS; do
+            [ -f "supabase/functions/$fn/index.ts" ] || continue
+            echo "::group::deploy $fn"
+            # Pinned to a major rather than a third-party action, so nothing
+            # new sits in the path of a deploy token. verify_jwt comes from
+            # supabase/config.toml, not from this command.
+            npx --yes supabase@3 functions deploy "$fn" --project-ref "$PROJECT_REF" || FAILED="$FAILED $fn"
+            echo "::endgroup::"
+          done
+          if [ -n "$FAILED" ]; then
+            echo "::error::failed to deploy:$FAILED"; exit 1
           fi

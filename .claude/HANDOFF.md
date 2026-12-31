@@ -7,6 +7,54 @@ substantial session.
 ## Current state
 
 - **Version `v13.27`** (`src/version.ts` / `package.json`).
+- **v13.30 — the poller and the edge functions deploy themselves now.**
+  Built on top of the CI-gated workflow from the December security review
+  rather than replacing it; `verify` and the atomic release swap are
+  untouched.
+  - **Poller**: a step at the end of the existing `deploy` job, reusing its
+    pinned-host-key SSH config (so the host-key pinning stays in ONE place —
+    duplicating it is how security config drifts). Runs *after* the site
+    switch so a poller problem cannot keep the frontend from going live, then
+    **py_compiles the script on the VPS in the venv cron actually uses**. A
+    broken poller otherwise dies into a cron log nobody reads and email
+    ingestion just stops.
+    ⚠️ The `deploy` job now does an `actions/checkout` as well, because it
+    previously only downloaded the `dist` artifact and had no `scripts/`.
+    `dist/` still comes from the artifact — there is still no second build.
+  - **Edge functions**: new `edge-functions` job, same `needs: verify` +
+    push-to-main gate. Deploys only the functions whose files changed
+    (`HEAD^..HEAD`; on a merge commit that is exactly what the merge brought
+    in). A change to `supabase/config.toml` redeploys **all** of them on
+    purpose — that file carries `verify_jwt`, and a stale toggle is the
+    silent-401 this job exists to end.
+    ⚠️ **INERT until `SUPABASE_ACCESS_TOKEN` is added to repo secrets.** It
+    logs a `::warning::` and skips, so merging it could not break the deploy
+    that already worked. Project ref `bkxccrbfjoqtxbtekrgw` is hardcoded — not
+    a secret, it ships in the frontend bundle.
+  - **Uses `npx --yes supabase@3`, not `supabase/setup-cli`.** A third-party
+    action sitting in the path of a deploy token is a supply-chain surface;
+    npm is a trust boundary this repo already depends on for everything else.
+  - **Once the token exists, `supabase/config.toml` stops being decorative.**
+    The CLI reads `verify_jwt` from it, so the repo decides a function's JWT
+    setting instead of whether somebody remembered a dashboard toggle.
+  - `tests/deployWorkflow.test.ts` (6 assertions) fails the build if the
+    poller stops being deployed or compile-checked, if the venv check is
+    swapped for system python3, if either job loses its `needs: verify` /
+    main gate, if the pinned host key requirement is dropped, or if a secret
+    or step output is interpolated straight into a `run:` body instead of
+    passed through `env:`.
+  - **Manual trigger (`workflow_dispatch`, input `functions`)**: `all` or a
+    space-separated list. Two reasons it exists. **Bootstrap** — the job
+    deploys only what a push CHANGED, so anything already on main when the
+    automation arrived has never been deployed by it; v13.28's five OCR
+    functions are exactly that case, because #113 merged before #114.
+    **Re-deploy** — after a failed run, a rotated secret, or a `verify_jwt`
+    change you want a button, not an empty commit. A dispatch runs `verify`
+    and the edge-function job only; it deliberately does NOT re-ship the
+    frontend, which has its own verified artifact.
+  - **Still NOT automated, deliberately**: SQL migrations. Applying DDL to
+    production on every merge is a different risk class from redeploying an
+    idempotent function. Its own decision, if it ever comes up.
 - **🔴 v13.29 — main was RED and nothing had deployed since v13.27.** Found
   while checking why the v13.28 merge had not shipped. `npm audit --omit=dev
   --audit-level=high` (the CI step added by the December security review) was
@@ -17,12 +65,17 @@ substantial session.
   - `papaparse` <5.7.1 — quadratic-time quoted-CSV parsing DoS
     (GHSA-2m3w-6mh6-8j3w)
   - `ws` 8.0.0–8.23.3 — four DoS advisories
-  - **The consequence is what matters: `verify` failed, so `deploy` was
-    SKIPPED, so v13.28 never reached production.** The model migration racing
-    the 2027-01-14 `gpt-4o-mini` shutdown was sitting merged-but-undeployed
-    and nothing said so except a red tick. **A red `verify` means production
-    is silently frozen at the last green commit — check it, do not assume a
-    merge shipped.**
+  - `verify` failed, so the CI `deploy` job was SKIPPED for every merge in
+    between.
+  - ⚠️ **CORRECTION, owner-confirmed 2026-12-31: a skipped CI deploy does NOT
+    mean production is stale on this project.** The owner also deploys by
+    hand, and did. An earlier version of this entry claimed v13.28 "never
+    reached production" — that was an inference from the red tick, and it was
+    wrong. **CI status tells you whether the pipeline ran, not what is live.
+    To find out what is live, check the footer version or ask — do not read
+    it off a workflow badge in either direction.** This cuts both ways: a
+    green run does not prove the edge functions are current either, since
+    nothing deployed those automatically until v13.30.
   - All three fixes were in-range (`npm audit fix`), no majors:
     es-toolkit 1.45.1→1.54.0, papaparse 5.5.4→5.7.2, ws 8.23.1→8.23.4.
   - ⚠️ **`npm audit fix --omit=dev` PRUNES devDependencies from
