@@ -7,6 +7,32 @@ substantial session.
 ## Current state
 
 - **Version `v13.27`** (`src/version.ts` / `package.json`).
+- **🔴 v13.29 — main was RED and nothing had deployed since v13.27.** Found
+  while checking why the v13.28 merge had not shipped. `npm audit --omit=dev
+  --audit-level=high` (the CI step added by the December security review) was
+  failing on three high-severity advisories published against PRODUCTION
+  dependencies after that review:
+  - `es-toolkit` <1.53.1 — `compat.template` compiles attacker-controlled
+    options into executable source (GHSA-mc5p-3gj7-h877)
+  - `papaparse` <5.7.1 — quadratic-time quoted-CSV parsing DoS
+    (GHSA-2m3w-6mh6-8j3w)
+  - `ws` 8.0.0–8.23.3 — four DoS advisories
+  - **The consequence is what matters: `verify` failed, so `deploy` was
+    SKIPPED, so v13.28 never reached production.** The model migration racing
+    the 2027-01-14 `gpt-4o-mini` shutdown was sitting merged-but-undeployed
+    and nothing said so except a red tick. **A red `verify` means production
+    is silently frozen at the last green commit — check it, do not assume a
+    merge shipped.**
+  - All three fixes were in-range (`npm audit fix`), no majors:
+    es-toolkit 1.45.1→1.54.0, papaparse 5.5.4→5.7.2, ws 8.23.1→8.23.4.
+  - ⚠️ **`npm audit fix --omit=dev` PRUNES devDependencies from
+    `node_modules`.** vite and typescript vanish and the next `npm run build`
+    fails with `vite: not found`, which looks like the fix broke the repo. It
+    did not — run `npm ci` afterwards.
+  - papaparse was smoke-tested rather than trusted on semver, because the
+    advisory fix changes quoted-field handling and `statementCsv.ts` depends
+    on exactly that: quoted commas, escaped quotes, embedded newlines and
+    blank-line skipping all still parse correctly on 5.7.2.
 - **🔴 v13.28 — EVERY OCR model was being shut down on 2027-01-14. Migrated.**
   Owner asked for a cost review. Cost turned out not to be the problem; the
   shutdown date was. Verified on OpenAI's deprecations page 2026-12-31:
