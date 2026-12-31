@@ -7,6 +7,16 @@ substantial session.
 ## Current state
 
 - **Version `v13.27`** (`src/version.ts` / `package.json`).
+- **v13.31 — `verify_jwt` declared for the three OCR extractors.** They were
+  absent from `supabase/config.toml` and so relied on the CLI's default of
+  `true`, which happens to be right (the browser sends the anon key) but was
+  nowhere written down. Now explicit.
+  ⚠️ **A `config.toml` change redeploys EVERY function**, because `verify_jwt`
+  lives in that file and a stale toggle is the silent-401 the job exists to
+  prevent. That is deliberate, and it is why these three lines were kept out
+  of the v13.30 PR: merging CI automation should not redeploy 21 functions as
+  a side effect. Expect a full redeploy when this merges — that is the point,
+  and it is also a free end-to-end test of the pipeline.
 - **v13.30 — the poller and the edge functions deploy themselves now.**
   Built on top of the CI-gated workflow from the December security review
   rather than replacing it; `verify` and the atomic release swap are
@@ -130,8 +140,26 @@ substantial session.
     the five defaults drift apart, or if a call site hardcodes a model again.
   - **Chat Completions + `image_url` still works** on the gpt-6 models, so
     this was a model-string swap, not an API rewrite.
-  - ⏳ **Unverified**: no real receipt has been scanned on the new models.
-    Extraction quality is the open risk, not cost. Check the first few scans.
+  - ✅ **DEPLOYED 2026-12-31**, ahead of the 2027-01-14 shutdown. All five
+    functions published and serving the v13.30 code, JWT settings correct on
+    each, no errors in the logs. Owner-confirmed.
+  - ⏳ **Deployed but NEVER EXERCISED.** No receipt, email or WhatsApp message
+    has gone through them, so not one of these models has actually been
+    invoked in production yet. **The remaining unknown is narrow and specific:
+    whether `gpt-6-luna` accepts images at all.** OpenAI names it as the
+    replacement for `gpt-4o-mini` (a vision model) and prices it as
+    multimodal, but its image tokenization is absent from the vision guide —
+    which documents `gpt-6-astra` instead. That gap is exactly why
+    `gpt-5.6-luna`, which IS fully documented, sits in the fallback slot.
+  - **How to read the first real scan.** If the primary cannot do images, the
+    retry loop swallows it and the user sees nothing wrong — correct
+    behaviour, but it hides the answer. The tell is in the function logs: an
+    `ocr-failed` line naming `gpt-6-luna` followed by a success means the
+    fallback carried it. If you see that on every scan, set
+    `OPENAI_MODEL_PRIMARY=gpt-5.6-luna` as an edge secret and stop paying the
+    wasted first call — **no redeploy needed, that is what the env var is
+    for.** A clean log with no `ocr-failed` line means the primary works and
+    the cheaper model is earning its keep.
 - **v13.27 — `inbound-email` must have Verify JWT OFF.** It had been on, so
   the gateway 401'd every poller handoff (the poller sends the shared
   `INBOUND_EMAIL_SECRET`, not a JWT) from Nov 21 until Dec 7 2026: no

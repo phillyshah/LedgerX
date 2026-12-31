@@ -40,3 +40,22 @@ verify_jwt = false
 # all forwarded mail from Nov 21 to Dec 2026.
 [functions.inbound-email]
 verify_jwt = false
+
+# The three OCR extractors are called from the browser with the anon key, and
+# extract-statement additionally from statement-email with the service-role
+# key. Both satisfy the JWT gate, so these stay ON. Declared explicitly rather
+# than left to the CLI's default so a reader never has to infer it, and so a
+# later deploy cannot quietly change it.
+#
+# ⚠️ Changing THIS FILE redeploys every function (the edge-functions job treats
+# a config.toml change as global, because verify_jwt lives here). That is why
+# these three lines were kept out of the v13.30 PR: merging it would otherwise
+# have redeployed all 21 functions as a side effect of adding CI automation.
+[functions.extract-receipt]
+verify_jwt = true
+
+[functions.extract-invoice]
+verify_jwt = true
+
+[functions.extract-statement]
+verify_jwt = true
