@@ -9,6 +9,7 @@ import './promptAnchor.test';
 import './statementEmail.test';
 import './securityReview.test';
 import './bundleHygiene.test';
+import './modelSelection.test';
 import { runAll } from './harness';
 
 const { passed, failed } = runAll();

@@ -91,6 +91,13 @@ interface BotContext {
 }
 
 // ── Localized strings ─────────────────────────────────────────────────────────
+// Model selection — see extract-receipt for the full rationale. gpt-4o-mini
+// and gpt-4o shut down 2027-01-14; these are env-overridable so the next
+// swap is a secret change rather than five hand-pasted edge functions.
+const MODEL_PRIMARY = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-6-luna";
+const MODEL_FALLBACK = Deno.env.get("OPENAI_MODEL_FALLBACK") ?? "gpt-5.6-luna";
+const MODELS = [MODEL_PRIMARY, MODEL_FALLBACK];
+
 const STRINGS: Record<Lang, Record<string, string>> = {
   en: {
     unknownNumber:
@@ -389,7 +396,7 @@ Rules:
 - Never invent household names, amounts, or dates the user didn't state. Unknown request → intent "unknown".
 - Keep only JSON in the reply.`;
 
-  for (const model of ["gpt-4o-mini", "gpt-4o"]) {
+  for (const model of MODELS) {
     try {
       const resp = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
@@ -441,7 +448,7 @@ async function runMediaOCR(
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: "gpt-4o-mini",
+        model: MODEL_PRIMARY,
         max_tokens: 300,
         response_format: { type: "json_object" },
         messages: [
