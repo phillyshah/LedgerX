@@ -31,6 +31,23 @@ substantial session.
     in the `ledgerx` cloud environment is a Resend key (`re_...`), so every
     probe 401'd. The fix rests on the documented parameter change, not on an
     observed success. **Confirm with one real receipt after deploy.**
+  - Swept the whole repo, not just `supabase/functions/`: the VPS poller does
+    not call OpenAI, and `statement-email` delegates to `extract-statement`
+    rather than calling the API itself, so both were covered already. The one
+    extra hit was `starter-kits/email-inbox/edge-function/index.ts`, a
+    template people copy -- it hard-coded `gpt-4o-mini` AND `max_tokens`, so it
+    would have handed the same broken call shape to the next person, on a
+    model that shuts down 2027-01-14. Now env-configurable, defaulting to
+    `gpt-5.6-luna` (the documented vision model) rather than `gpt-6-luna`: a
+    template should take the safe option, not the cheap unverified one.
+  - **Inbox items were failing the same way.** `inbound-email`'s `callChat`
+    returns `{}` when every model fails, so the row is still inserted with
+    nothing extracted -- it looks like a silent failure rather than an error.
+    The reason is in the function logs (`ocr-failed` with the HTTP status).
+    💡 **Possible follow-up, deliberately NOT done here:** `email_inbox.prefilled`
+    is JSONB, so a failure reason could be recorded on the row without any
+    migration. Skipped because it is invisible without UI work that could not
+    be tested end-to-end from this session -- half-plumbing would be clutter.
 
 - **v13.31 — `verify_jwt` declared for the three OCR extractors.** They were
   absent from `supabase/config.toml` and so relied on the CLI's default of

@@ -29,6 +29,13 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 
 // ─── CONFIGURE: bucket name ──────────────────────────────────────────────────
 // Must match the bucket in 0002_storage_policy.sql.
+/**
+ * Vision model. gpt-4o-mini, which this kit used to hard-code, is scheduled for
+ * shutdown on 2027-01-14 -- and current generations reject `max_tokens`, so the
+ * parameter below is `max_completion_tokens`. Override without editing code.
+ */
+const MODEL = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-5.6-luna";
+
 const STORAGE_BUCKET = "attachments";
 
 // ─── CONFIGURE: OCR prompts ──────────────────────────────────────────────────
@@ -115,7 +122,7 @@ function stripHtml(html: string): string {
     .trim();
 }
 
-// ─── OCR calls (gpt-4o-mini) ─────────────────────────────────────────────────
+// ─── OCR calls (see MODEL above) ─────────────────────────────────────────────────
 async function ocrAttachment(
   apiKey: string,
   base64Data: string,
@@ -126,8 +133,8 @@ async function ocrAttachment(
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: "gpt-4o-mini",
-      max_tokens: 400,
+      model: MODEL,
+      max_completion_tokens: 400,
       response_format: { type: "json_object" },
       messages: [
         {
@@ -157,8 +164,8 @@ async function ocrBody(
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: "gpt-4o-mini",
-      max_tokens: 400,
+      model: MODEL,
+      max_completion_tokens: 400,
       response_format: { type: "json_object" },
       messages: [{ role: "user", content: BODY_PROMPT_PREFIX + text.slice(0, 8000) }],
     }),

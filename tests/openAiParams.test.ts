@@ -92,3 +92,17 @@ test('every failure code has a string in BOTH dictionaries', () => {
     ok(en[k] !== pt[k], `${k} is not actually translated`);
   }
 });
+
+// The starter kit is a template people copy into their own projects. It
+// carried the identical bug (gpt-4o-mini + max_tokens), so shipping it unfixed
+// would hand the same broken call shape to the next person -- on a model that
+// shuts down 2027-01-14.
+test('the starter-kit template carries the fixed call shape too', () => {
+  const kit = readFileSync(
+    'starter-kits/email-inbox/edge-function/index.ts', 'utf8');
+  ok(!/\bmax_tokens\s*:/.test(strip(kit)), 'starter kit still sends max_tokens');
+  ok(/\bmax_completion_tokens\s*:/.test(kit), 'starter kit sends no token cap');
+  ok(!/model:\s*"gpt-4o/.test(kit), 'starter kit still hard-codes a gpt-4o model');
+  ok(/Deno\.env\.get\("OPENAI_MODEL_PRIMARY"\)/.test(kit),
+    'starter kit model is not overridable');
+});
