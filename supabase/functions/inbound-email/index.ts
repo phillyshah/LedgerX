@@ -39,8 +39,8 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 // Model selection — see extract-receipt for the full rationale. gpt-4o-mini
 // and gpt-4o shut down 2027-01-14; these are env-overridable so the next
 // swap is a secret change rather than five hand-pasted edge functions.
-const MODEL_PRIMARY = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-6-luna";
-const MODEL_FALLBACK = Deno.env.get("OPENAI_MODEL_FALLBACK") ?? "gpt-5.6-luna";
+const MODEL_PRIMARY = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-5.6-luna";
+const MODEL_FALLBACK = Deno.env.get("OPENAI_MODEL_FALLBACK") ?? "gpt-6-astra";
 const MODELS = [MODEL_PRIMARY, MODEL_FALLBACK];
 
 const corsHeaders = {
@@ -255,7 +255,7 @@ async function runReceiptOCR(
 ): Promise<Record<string, unknown>> {
   const dataUrl = `data:${contentType};base64,${base64Data}`;
   return await callChat(apiKey, "receipt image OCR", {
-    max_tokens: 200,
+    max_completion_tokens: 800,
     response_format: { type: "json_object" },
     messages: [
       {
@@ -287,7 +287,7 @@ async function runReceiptTextExtraction(
   todayIso: string,
 ): Promise<Record<string, unknown>> {
   return await callChat(apiKey, "receipt body-text extraction", {
-    max_tokens: 200,
+    max_completion_tokens: 800,
     response_format: { type: "json_object" },
     messages: [
       {
@@ -313,7 +313,7 @@ async function runInvoiceTextExtraction(
   todayIso: string,
 ): Promise<Record<string, unknown>> {
   return await callChat(apiKey, "invoice body-text extraction", {
-    max_tokens: 400,
+    max_completion_tokens: 1000,
     response_format: { type: "json_object" },
     messages: [
       {
@@ -367,7 +367,7 @@ async function runInvoiceOCR(
 ): Promise<Record<string, unknown>> {
   const dataUrl = `data:${contentType};base64,${base64Data}`;
   return await callChat(apiKey, "invoice image OCR", {
-    max_tokens: 400,
+    max_completion_tokens: 1000,
     response_format: { type: "json_object" },
     messages: [
       {

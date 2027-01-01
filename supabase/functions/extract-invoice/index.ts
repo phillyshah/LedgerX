@@ -4,8 +4,8 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 // Model selection — see extract-receipt for the full rationale. gpt-4o-mini
 // and gpt-4o shut down 2027-01-14; these are env-overridable so the next
 // swap is a secret change rather than five hand-pasted edge functions.
-const MODEL_PRIMARY = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-6-luna";
-const MODEL_FALLBACK = Deno.env.get("OPENAI_MODEL_FALLBACK") ?? "gpt-5.6-luna";
+const MODEL_PRIMARY = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-5.6-luna";
+const MODEL_FALLBACK = Deno.env.get("OPENAI_MODEL_FALLBACK") ?? "gpt-6-astra";
 const MODELS = [MODEL_PRIMARY, MODEL_FALLBACK];
 
 const corsHeaders = {
@@ -39,6 +39,34 @@ Important rules:
 
 Return only a valid JSON object with these exact field names.`;
 
+/**
+ * Map an OpenAI failure onto a stable code the browser can act on.
+ *
+ * The verbatim API text stays in the server log and NEVER goes to the client:
+ * a 401 body quotes the API key (masked, but still), so echoing it would leak
+ * key material into a browser. Previously the client was sent the literal
+ * string "failed" for every cause, which leaked nothing but also told nobody
+ * anything -- a statement upload that died on a rejected parameter looked
+ * exactly like one that died on a bad key. These codes are the middle ground:
+ * safe to show, and specific enough to act on. The UI translates them.
+ */
+function classifyModelError(message: string): string {
+  const m = (message || "").toLowerCase();
+  if (m.includes("unsupported parameter") || m.includes("unsupported value") ||
+      m.includes("max_tokens") || m.includes("temperature")) return "unsupported_param";
+  if (m.includes("does not exist") || m.includes("model_not_found") ||
+      m.includes("invalid model")) return "unknown_model";
+  if (m.includes("incorrect api key") || m.includes("invalid_api_key") ||
+      m.includes("[401]")) return "auth";
+  if (m.includes("insufficient_quota") || m.includes("quota") ||
+      m.includes("billing")) return "quota";
+  if (m.includes("rate limit") || m.includes("[429]")) return "rate_limited";
+  if (m.includes("timed out") || m.includes("timeout") ||
+      m.includes("aborted")) return "timeout";
+  if (m.includes("no response content")) return "empty";
+  return "failed";
+}
+
 async function callOpenAI(apiKey: string, model: string, imageDataUrl: string, todayIso: string): Promise<string> {
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
@@ -48,7 +76,7 @@ async function callOpenAI(apiKey: string, model: string, imageDataUrl: string, t
     },
     body: JSON.stringify({
       model,
-      max_tokens: 500,
+      max_completion_tokens: 1200,
       response_format: { type: "json_object" },
       messages: [
         {
@@ -70,7 +98,7 @@ async function callOpenAI(apiKey: string, model: string, imageDataUrl: string, t
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(`OpenAI API error (${model}): ${errorText}`);
+    throw new Error(`OpenAI API error (${model}) [${response.status}]: ${errorText}`);
   }
 
   const data = await response.json();
@@ -262,7 +290,7 @@ Deno.serve(async (req: Request) => {
     const effectiveMime = mimeType === "application/pdf" ? "image/jpeg" : mimeType;
     const imageDataUrl = `data:${effectiveMime};base64,${image}`;
 
-    // Try gpt-4o-mini first, fall back to gpt-4o on failure
+    // Primary first, fall back on hard failure only
     const models = MODELS;
     const errors: Record<string, string> = {};
 
@@ -281,7 +309,7 @@ Deno.serve(async (req: Request) => {
 
     console.error(`[${"extract-invoice"}] all models failed: ${Object.entries(errors).map(([m, e]) => `${m}=${String(e).slice(0, 200)}`).join(" | ")}`);
     return new Response(
-      JSON.stringify({ error: "All models failed", errors: Object.fromEntries(Object.keys(errors).map((m) => [m, "failed"])) }),
+      JSON.stringify({ error: "All models failed", errors: Object.fromEntries(Object.entries(errors).map(([m, e]) => [m, classifyModelError(String(e))])) }),
       { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   } catch (error) {

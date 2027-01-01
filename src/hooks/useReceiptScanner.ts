@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { compressImage } from '../lib/imageCompression';
 import { scanReceipt, formatReceiptNotes, ReceiptData } from '../lib/receiptScanner';
+import { translateModelErrors } from '../lib/modelErrors';
+import { useT } from './useT';
 
 interface FormFields {
   vendor: string;
@@ -30,6 +32,7 @@ export function applyReceiptDataToForm<T extends FormFields>(
 }
 
 export function useReceiptScanner() {
+  const { t } = useT();
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
 
@@ -46,7 +49,7 @@ export function useReceiptScanner() {
       return await scanReceipt(ocrFile);
     } catch (error) {
       console.error('Receipt scan error:', error);
-      setScanError(error instanceof Error ? error.message : 'Failed to scan receipt');
+      setScanError(error instanceof Error ? translateModelErrors(error.message, t) : t('receipt.failedScan'));
       return null;
     } finally {
       setScanning(false);

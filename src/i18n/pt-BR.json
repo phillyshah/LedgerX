@@ -1208,5 +1208,14 @@
   "estimate.link.errorAlreadyLinked": "Esse item já está vinculado a outro orçamento.",
   "reportsHub.navLabel": "Relatórios",
   "reportsHub.title": "Relatórios",
-  "reportsHub.subtitle": "Gastos, exportações, atividade da equipe e o fluxo de orçamentos — tudo em um só lugar."
+  "reportsHub.subtitle": "Gastos, exportações, atividade da equipe e o fluxo de orçamentos — tudo em um só lugar.",
+  "ocr.modelErr.unsupported_param": "rejeitou a solicitação — a função precisa ser atualizada",
+  "ocr.modelErr.unknown_model": "modelo desconhecido — verifique as configurações de modelo",
+  "ocr.modelErr.auth": "falha na autenticação do serviço de leitura",
+  "ocr.modelErr.quota": "o serviço de leitura está sem crédito",
+  "ocr.modelErr.rate_limited": "muitas solicitações — tente novamente em instantes",
+  "ocr.modelErr.timeout": "tempo esgotado",
+  "ocr.modelErr.empty": "não retornou nada",
+  "ocr.modelErr.failed": "falhou",
+  "receipt.failedScan": "Falha ao ler o recibo"
 }

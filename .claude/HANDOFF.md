@@ -7,6 +7,92 @@ substantial session.
 ## Current state
 
 - **Version `v13.27`** (`src/version.ts` / `package.json`).
+- **v13.32 — the OCR functions were broken on EVERY path, not just statements.**
+  A statement upload failed with `gpt-6-luna: failed | gpt-5.6-luna: failed`.
+  Not the vision gap predicted for `gpt-6-luna`: the *documented* fallback
+  failed identically, which ruled that out immediately.
+  **Cause: every OpenAI call site sent `max_tokens`**, which current model
+  generations reject outright in favour of `max_completion_tokens`, plus
+  `temperature: 0` in whatsapp-inbound, which they also reject. `gpt-4o-mini`
+  accepted both, so the v13.28 model swap turned a working call shape into a
+  rejected one everywhere at once — 9 call sites across all five functions.
+  **Receipts, invoices, statements, forwarded email and WhatsApp were all
+  equally broken**; statements were simply what got tried first.
+  ⚠️ **Lesson: a model swap is not only a model swap.** Model generations
+  change which *parameters* they accept. `tests/openAiParams.test.ts` now
+  fails if any call site reintroduces `max_tokens` or pins `temperature`.
+  - Also fixed the reason it took a debugging round: the functions logged the
+    real API error but sent the literal string `"failed"` to the browser for
+    every cause, so a rejected parameter looked exactly like a bad key. They
+    now return a specific code (`unsupported_param`, `auth`, `quota`, ...)
+    which the UI translates. The verbatim text still never leaves the server —
+    a 401 body quotes the API key.
+  - ✅ **VERIFIED against the live API 2027-01-01.** OpenAI's own words:
+    `max_tokens` -> 400 *"not supported with this model, use
+    max_completion_tokens"*; `temperature: 0` -> 400 *"only the default (1)
+    value is supported"*. Both accepted `max_completion_tokens` -> 200 OK.
+    `gpt-4o-mini` accepted everything, which is exactly why this was invisible
+    until the v13.28 model swap. `max_completion_tokens` also works on
+    `gpt-4o-mini`, so the fix is backward-compatible if the env var is ever
+    pointed back at an older model.
+
+  - 🚩 **gpt-6-luna is DISQUALIFIED as primary — found only by testing.**
+    Measured on a synthetic receipt, `detail:"low"`:
+    | model | year correct | note |
+    |---|---|---|
+    | gpt-6-luna | **0/6** | returned 2028 x3, 2023 x2, 2020 x1 |
+    | gpt-5.6-luna | 18/18 | with the production prompt |
+    | gpt-6-astra | 14/14 | but $10/$50 per 1M — ~50x |
+    The amount was right every time; **only the year broke.** That is the
+    worst possible failure shape here: valid JSON, so the retry never fires,
+    and `ocrYearFix` only rewrites **2023** — so 2028 and 2020 would have gone
+    into expense records untouched, one of them a future date.
+    ⚠️ **The earlier open question "does gpt-6-luna do images?" was the wrong
+    question.** It does. It reads them badly. A model can accept an image,
+    return well-formed JSON, and still be unusable.
+
+  - 🚩 **`max_completion_tokens` INCLUDES reasoning tokens.** gpt-6-luna spent
+    all 200 of the old cap on reasoning and returned `finish_reason:"length"`
+    with an EMPTY string — billed for the thinking, nothing to show. Even
+    gpt-5.6-luna used 142/200 (88 reasoning), leaving 58 tokens of headroom.
+    **Caps sized for non-reasoning models are no longer safe**, so all 11 were
+    raised (receipt 200->800, invoice 500->1200, statement 4000->6000,
+    email 200/400->800/1000, whatsapp 300/500->800/1200). Raising a cap costs
+    nothing unless used — it is a ceiling, not a charge.
+    `tests/openAiParams.test.ts` now fails on any cap under 800.
+
+  - **Defaults are now `gpt-5.6-luna` primary, `gpt-6-astra` fallback.** Cheap
+    and accurate in front; accurate-but-50x behind, which only matters if the
+    primary hard-fails.
+
+  - ⏳ **Still not exercised end-to-end through the real functions.** The API
+    behaviour is verified directly; the Deno functions themselves have not run
+    since the fix. **Confirm with one real receipt after deploy.**
+
+  - 🕳️ **SEPARATE, NOW-ACTIVE LANDMINE — `src/lib/ocrYearFix.ts`.** Its own
+    header says: *"STILL HARDCODED AND TIME-LIMITED... Come 2027 this rewrites
+    genuine 2023 dates while doing nothing for a 2027 misread."* **It is now
+    2027.** Not touched here: the file records that the owner only ever signed
+    off on the 2023 trigger, so widening or retiring it is their call, not a
+    side effect of a parameter fix. Worth a decision soon.
+  - Swept the whole repo, not just `supabase/functions/`: the VPS poller does
+    not call OpenAI, and `statement-email` delegates to `extract-statement`
+    rather than calling the API itself, so both were covered already. The one
+    extra hit was `starter-kits/email-inbox/edge-function/index.ts`, a
+    template people copy -- it hard-coded `gpt-4o-mini` AND `max_tokens`, so it
+    would have handed the same broken call shape to the next person, on a
+    model that shuts down 2027-01-14. Now env-configurable, defaulting to
+    `gpt-5.6-luna` (the documented vision model) rather than `gpt-6-luna`: a
+    template should take the safe option, not the cheap unverified one.
+  - **Inbox items were failing the same way.** `inbound-email`'s `callChat`
+    returns `{}` when every model fails, so the row is still inserted with
+    nothing extracted -- it looks like a silent failure rather than an error.
+    The reason is in the function logs (`ocr-failed` with the HTTP status).
+    💡 **Possible follow-up, deliberately NOT done here:** `email_inbox.prefilled`
+    is JSONB, so a failure reason could be recorded on the row without any
+    migration. Skipped because it is invisible without UI work that could not
+    be tested end-to-end from this session -- half-plumbing would be clutter.
+
 - **v13.31 — `verify_jwt` declared for the three OCR extractors.** They were
   absent from `supabase/config.toml` and so relied on the CLI's default of
   `true`, which happens to be right (the browser sends the anon key) but was

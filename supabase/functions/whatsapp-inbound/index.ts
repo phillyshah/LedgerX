@@ -94,8 +94,8 @@ interface BotContext {
 // Model selection — see extract-receipt for the full rationale. gpt-4o-mini
 // and gpt-4o shut down 2027-01-14; these are env-overridable so the next
 // swap is a secret change rather than five hand-pasted edge functions.
-const MODEL_PRIMARY = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-6-luna";
-const MODEL_FALLBACK = Deno.env.get("OPENAI_MODEL_FALLBACK") ?? "gpt-5.6-luna";
+const MODEL_PRIMARY = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-5.6-luna";
+const MODEL_FALLBACK = Deno.env.get("OPENAI_MODEL_FALLBACK") ?? "gpt-6-astra";
 const MODELS = [MODEL_PRIMARY, MODEL_FALLBACK];
 
 const STRINGS: Record<Lang, Record<string, string>> = {
@@ -403,8 +403,7 @@ Rules:
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           model,
-          max_tokens: 500,
-          temperature: 0,
+          max_completion_tokens: 1200,
           response_format: { type: "json_object" },
           messages: [
             { role: "system", content: system },
@@ -449,7 +448,7 @@ async function runMediaOCR(
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: MODEL_PRIMARY,
-        max_tokens: 300,
+        max_completion_tokens: 800,
         response_format: { type: "json_object" },
         messages: [
           {

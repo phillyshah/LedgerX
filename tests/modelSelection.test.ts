@@ -2,7 +2,8 @@
  * Guards the OpenAI model migration (v13.28).
  *
  * gpt-4o and gpt-4o-mini shut down 2027-01-14 (OpenAI deprecations page,
- * checked 2026-12-31; named replacement gpt-6-luna). Every OCR path in this
+ * checked 2026-12-31; named replacement gpt-6-luna, which measured testing
+ * on 2027-01-01 then disqualified -- see extract-receipt). Every OCR path in this
  * app used them, and the emailed-receipt path fails SILENTLY when a model
  * call errors — inbound-email swallows it and writes prefilled={}, so users
  * get blank forms and nothing in the logs says why. A deprecated model string
@@ -72,7 +73,7 @@ test('all five functions default to the same model pair', () => {
   // Drift here means one function quietly runs a different model from the
   // rest, which shows up as inconsistent extraction quality, not an error.
   eq(pairs.size, 1);
-  eq([...pairs][0], 'gpt-6-luna|gpt-5.6-luna');
+  eq([...pairs][0], 'gpt-5.6-luna|gpt-6-astra');
 });
 
 test('no call site hardcodes a model instead of using the constants', () => {

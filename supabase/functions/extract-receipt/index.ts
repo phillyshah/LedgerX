@@ -10,20 +10,33 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 // edge functions. Set OPENAI_MODEL_PRIMARY / OPENAI_MODEL_FALLBACK to
 // override; the defaults below are what ships.
 //
-// Why this pair. gpt-6-luna is OpenAI's own replacement and the cheapest
-// option ($0.10/$0.50 per 1M vs gpt-4o-mini's $0.15/$0.60), but the vision
-// guide documents image tokenization for gpt-6-astra, NOT for gpt-6-luna, so
-// its per-image cost is an inference from the family's 1.2x patch multiplier
-// rather than something confirmed. gpt-5.6-luna IS fully documented
-// (patch-based, 1.2x, $0.20/$1.20) and is the fallback, so if gpt-6-luna
-// turns out to mishandle an image the existing retry loop covers it.
+// Why this pair -- MEASURED against the live API on 2027-01-01, not inferred.
+// The v13.28 choice of gpt-6-luna as primary was WRONG and is now disqualified
+// on two independent counts, both found by testing a real receipt:
+//
+//   1. It cannot read a year. Over 6 trials at detail:"low" it returned the
+//      correct 2026 exactly ZERO times -- 2028 x3, 2023 x2, 2020 x1. The
+//      amount was right every time; only the year broke. That is the worst
+//      possible shape of failure here: valid JSON, so the fallback never
+//      fires, and ocrYearFix only rewrites 2023 -- so 2028 and 2020 would
+//      have landed in expense records untouched, one of them in the future.
+//   2. It burns the token budget on reasoning. max_completion_tokens INCLUDES
+//      reasoning tokens, and gpt-6-luna spent all 200 of the old cap on them,
+//      returning finish_reason:"length" with an EMPTY string. You pay for the
+//      reasoning and get nothing back.
+//
+// gpt-5.6-luna is primary: 10/10 correct with the real prompt, and at
+// $0.20/$1.20 per 1M it is still ~an order of magnitude cheaper than the
+// gpt-4o-mini it replaced once image tokens are counted.
+// gpt-6-astra is the fallback: also 10/10, with more headroom (42 reasoning
+// tokens vs 88), but at $10/$50 per 1M it is ~50x the price -- acceptable
+// precisely because a fallback only runs when the primary hard-fails.
 //
 // Cost note worth keeping: gpt-4o-mini was never cheap for images. It billed
 // them at 2833 base + 5667/tile, 33x gpt-4o's 85 + 170, which made the
-// 10-page statement path cost the SAME on both models (~$0.04). Both new
-// models are patch-based and roughly 5-11x cheaper per statement.
-const MODEL_PRIMARY = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-6-luna";
-const MODEL_FALLBACK = Deno.env.get("OPENAI_MODEL_FALLBACK") ?? "gpt-5.6-luna";
+// "cheap primary, pricey fallback" framing wrong on the statement path.
+const MODEL_PRIMARY = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-5.6-luna";
+const MODEL_FALLBACK = Deno.env.get("OPENAI_MODEL_FALLBACK") ?? "gpt-6-astra";
 const MODELS = [MODEL_PRIMARY, MODEL_FALLBACK];
 
 const corsHeaders = {
@@ -57,6 +70,34 @@ function buildPrompt(today: string): string {
 If a field cannot be determined, use null. Do not extract individual line items, tax, tip, or payment method.`;
 }
 
+/**
+ * Map an OpenAI failure onto a stable code the browser can act on.
+ *
+ * The verbatim API text stays in the server log and NEVER goes to the client:
+ * a 401 body quotes the API key (masked, but still), so echoing it would leak
+ * key material into a browser. Previously the client was sent the literal
+ * string "failed" for every cause, which leaked nothing but also told nobody
+ * anything -- a statement upload that died on a rejected parameter looked
+ * exactly like one that died on a bad key. These codes are the middle ground:
+ * safe to show, and specific enough to act on. The UI translates them.
+ */
+function classifyModelError(message: string): string {
+  const m = (message || "").toLowerCase();
+  if (m.includes("unsupported parameter") || m.includes("unsupported value") ||
+      m.includes("max_tokens") || m.includes("temperature")) return "unsupported_param";
+  if (m.includes("does not exist") || m.includes("model_not_found") ||
+      m.includes("invalid model")) return "unknown_model";
+  if (m.includes("incorrect api key") || m.includes("invalid_api_key") ||
+      m.includes("[401]")) return "auth";
+  if (m.includes("insufficient_quota") || m.includes("quota") ||
+      m.includes("billing")) return "quota";
+  if (m.includes("rate limit") || m.includes("[429]")) return "rate_limited";
+  if (m.includes("timed out") || m.includes("timeout") ||
+      m.includes("aborted")) return "timeout";
+  if (m.includes("no response content")) return "empty";
+  return "failed";
+}
+
 async function callOpenAI(apiKey: string, model: string, imageDataUrl: string, today: string): Promise<string> {
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
@@ -68,7 +109,7 @@ async function callOpenAI(apiKey: string, model: string, imageDataUrl: string, t
       model,
       // Lean prompt returns only 4 fields (vendor, total, date, handwritten).
       // 200 tokens is comfortably above the largest realistic response.
-      max_tokens: 200,
+      max_completion_tokens: 800,
       response_format: { type: "json_object" },
       messages: [
         {
@@ -90,7 +131,7 @@ async function callOpenAI(apiKey: string, model: string, imageDataUrl: string, t
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(`OpenAI API error (${model}): ${errorText}`);
+    throw new Error(`OpenAI API error (${model}) [${response.status}]: ${errorText}`);
   }
 
   const data = await response.json();
@@ -307,7 +348,7 @@ Deno.serve(async (req: Request) => {
     else mimeType = "image/jpeg";
     const imageDataUrl = `data:${mimeType};base64,${image}`;
 
-    // Try gpt-4o-mini first, fall back to gpt-4o on failure
+    // Primary first, fall back on hard failure only
     const models = MODELS;
     const errors: Record<string, string> = {};
 
@@ -326,7 +367,7 @@ Deno.serve(async (req: Request) => {
 
     console.error(`[${"extract-receipt"}] all models failed: ${Object.entries(errors).map(([m, e]) => `${m}=${String(e).slice(0, 200)}`).join(" | ")}`);
     return new Response(
-      JSON.stringify({ error: "All models failed", errors: Object.fromEntries(Object.keys(errors).map((m) => [m, "failed"])) }),
+      JSON.stringify({ error: "All models failed", errors: Object.fromEntries(Object.entries(errors).map(([m, e]) => [m, classifyModelError(String(e))])) }),
       { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   } catch (error) {
