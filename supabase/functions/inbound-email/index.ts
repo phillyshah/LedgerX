@@ -255,7 +255,7 @@ async function runReceiptOCR(
 ): Promise<Record<string, unknown>> {
   const dataUrl = `data:${contentType};base64,${base64Data}`;
   return await callChat(apiKey, "receipt image OCR", {
-    max_tokens: 200,
+    max_completion_tokens: 200,
     response_format: { type: "json_object" },
     messages: [
       {
@@ -287,7 +287,7 @@ async function runReceiptTextExtraction(
   todayIso: string,
 ): Promise<Record<string, unknown>> {
   return await callChat(apiKey, "receipt body-text extraction", {
-    max_tokens: 200,
+    max_completion_tokens: 200,
     response_format: { type: "json_object" },
     messages: [
       {
@@ -313,7 +313,7 @@ async function runInvoiceTextExtraction(
   todayIso: string,
 ): Promise<Record<string, unknown>> {
   return await callChat(apiKey, "invoice body-text extraction", {
-    max_tokens: 400,
+    max_completion_tokens: 400,
     response_format: { type: "json_object" },
     messages: [
       {
@@ -367,7 +367,7 @@ async function runInvoiceOCR(
 ): Promise<Record<string, unknown>> {
   const dataUrl = `data:${contentType};base64,${base64Data}`;
   return await callChat(apiKey, "invoice image OCR", {
-    max_tokens: 400,
+    max_completion_tokens: 400,
     response_format: { type: "json_object" },
     messages: [
       {

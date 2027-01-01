@@ -5,6 +5,7 @@ import { useT } from '../../hooks/useT';
 import { useEscapeClose } from '../../hooks/useEscapeClose';
 import { parseCsvFile, applyColumnMapping, isImportable, type ParsedCsv, type ColumnMapping, type DraftLineItem } from '../../lib/statementCsv';
 import { scanStatement } from '../../lib/statementScanner';
+import { translateModelErrors } from '../../lib/modelErrors';
 import { repairLineItemYears } from '../../lib/statementDateRepair';
 import { loadAllHouseholds } from '../../lib/queries';
 import type { Household } from '../../types/expense';
@@ -110,7 +111,7 @@ export function StatementUpload({ priorCardLabels, onClose, onSaved }: Statement
         setItems(repaired);
         setDateRepairCount(repairedCount);
       } catch (err) {
-        setError(err instanceof Error ? err.message : t('labs.cc.ocrError'));
+        setError(err instanceof Error ? translateModelErrors(err.message, t) : t('labs.cc.ocrError'));
         setItems([]);
       } finally {
         setScanning(false);

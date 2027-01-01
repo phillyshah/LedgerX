@@ -42,6 +42,34 @@ Rules:
 - If you cannot confidently read a field, use null for that field rather than guessing.${periodHint}`;
 }
 
+/**
+ * Map an OpenAI failure onto a stable code the browser can act on.
+ *
+ * The verbatim API text stays in the server log and NEVER goes to the client:
+ * a 401 body quotes the API key (masked, but still), so echoing it would leak
+ * key material into a browser. Previously the client was sent the literal
+ * string "failed" for every cause, which leaked nothing but also told nobody
+ * anything -- a statement upload that died on a rejected parameter looked
+ * exactly like one that died on a bad key. These codes are the middle ground:
+ * safe to show, and specific enough to act on. The UI translates them.
+ */
+function classifyModelError(message: string): string {
+  const m = (message || "").toLowerCase();
+  if (m.includes("unsupported parameter") || m.includes("unsupported value") ||
+      m.includes("max_tokens") || m.includes("temperature")) return "unsupported_param";
+  if (m.includes("does not exist") || m.includes("model_not_found") ||
+      m.includes("invalid model")) return "unknown_model";
+  if (m.includes("incorrect api key") || m.includes("invalid_api_key") ||
+      m.includes("[401]")) return "auth";
+  if (m.includes("insufficient_quota") || m.includes("quota") ||
+      m.includes("billing")) return "quota";
+  if (m.includes("rate limit") || m.includes("[429]")) return "rate_limited";
+  if (m.includes("timed out") || m.includes("timeout") ||
+      m.includes("aborted")) return "timeout";
+  if (m.includes("no response content")) return "empty";
+  return "failed";
+}
+
 async function callOpenAI(
   apiKey: string,
   model: string,
@@ -58,7 +86,7 @@ async function callOpenAI(
     body: JSON.stringify({
       model,
       // Statements can carry dozens of line items across several pages.
-      max_tokens: 4000,
+      max_completion_tokens: 4000,
       response_format: { type: "json_object" },
       messages: [
         {
@@ -80,7 +108,7 @@ async function callOpenAI(
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(`OpenAI API error (${model}): ${errorText}`);
+    throw new Error(`OpenAI API error (${model}) [${response.status}]: ${errorText}`);
   }
 
   const data = await response.json();
@@ -307,7 +335,7 @@ Deno.serve(async (req: Request) => {
 
     console.error(`[${"extract-statement"}] all models failed: ${Object.entries(errors).map(([m, e]) => `${m}=${String(e).slice(0, 200)}`).join(" | ")}`);
     return new Response(
-      JSON.stringify({ error: "All models failed", errors: Object.fromEntries(Object.keys(errors).map((m) => [m, "failed"])) }),
+      JSON.stringify({ error: "All models failed", errors: Object.fromEntries(Object.entries(errors).map(([m, e]) => [m, classifyModelError(String(e))])) }),
       { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   } catch (error) {

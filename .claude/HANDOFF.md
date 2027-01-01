@@ -7,6 +7,31 @@ substantial session.
 ## Current state
 
 - **Version `v13.27`** (`src/version.ts` / `package.json`).
+- **v13.32 — the OCR functions were broken on EVERY path, not just statements.**
+  A statement upload failed with `gpt-6-luna: failed | gpt-5.6-luna: failed`.
+  Not the vision gap predicted for `gpt-6-luna`: the *documented* fallback
+  failed identically, which ruled that out immediately.
+  **Cause: every OpenAI call site sent `max_tokens`**, which current model
+  generations reject outright in favour of `max_completion_tokens`, plus
+  `temperature: 0` in whatsapp-inbound, which they also reject. `gpt-4o-mini`
+  accepted both, so the v13.28 model swap turned a working call shape into a
+  rejected one everywhere at once — 9 call sites across all five functions.
+  **Receipts, invoices, statements, forwarded email and WhatsApp were all
+  equally broken**; statements were simply what got tried first.
+  ⚠️ **Lesson: a model swap is not only a model swap.** Model generations
+  change which *parameters* they accept. `tests/openAiParams.test.ts` now
+  fails if any call site reintroduces `max_tokens` or pins `temperature`.
+  - Also fixed the reason it took a debugging round: the functions logged the
+    real API error but sent the literal string `"failed"` to the browser for
+    every cause, so a rejected parameter looked exactly like a bad key. They
+    now return a specific code (`unsupported_param`, `auth`, `quota`, ...)
+    which the UI translates. The verbatim text still never leaves the server —
+    a 401 body quotes the API key.
+  - ⏳ **NOT verified against the live API.** The key saved for api.openai.com
+    in the `ledgerx` cloud environment is a Resend key (`re_...`), so every
+    probe 401'd. The fix rests on the documented parameter change, not on an
+    observed success. **Confirm with one real receipt after deploy.**
+
 - **v13.31 — `verify_jwt` declared for the three OCR extractors.** They were
   absent from `supabase/config.toml` and so relied on the CLI's default of
   `true`, which happens to be right (the browser sends the anon key) but was

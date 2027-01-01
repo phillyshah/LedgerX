@@ -1208,5 +1208,14 @@
   "estimate.link.errorAlreadyLinked": "That item is already linked to another estimate.",
   "reportsHub.navLabel": "Reports",
   "reportsHub.title": "Reports",
-  "reportsHub.subtitle": "Spending, exports, team activity and the estimate pipeline — all in one place."
+  "reportsHub.subtitle": "Spending, exports, team activity and the estimate pipeline — all in one place.",
+  "ocr.modelErr.unsupported_param": "rejected the request — the function needs updating",
+  "ocr.modelErr.unknown_model": "unknown model — check the model settings",
+  "ocr.modelErr.auth": "sign-in to the scanning service failed",
+  "ocr.modelErr.quota": "the scanning service is out of credit",
+  "ocr.modelErr.rate_limited": "too many requests — try again shortly",
+  "ocr.modelErr.timeout": "timed out",
+  "ocr.modelErr.empty": "returned nothing",
+  "ocr.modelErr.failed": "failed",
+  "receipt.failedScan": "Failed to scan receipt"
 }

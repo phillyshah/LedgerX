@@ -10,6 +10,7 @@ import './statementEmail.test';
 import './securityReview.test';
 import './bundleHygiene.test';
 import './modelSelection.test';
+import './openAiParams.test';
 import './deployWorkflow.test';
 import { runAll } from './harness';
 

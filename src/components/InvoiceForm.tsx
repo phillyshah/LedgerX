@@ -5,6 +5,7 @@ import { useEscapeClose } from '../hooks/useEscapeClose';
 import { supabase } from '../lib/supabase';
 import { compressImage, compressToDocumentJpeg } from '../lib/imageCompression';
 import { scanInvoice } from '../lib/invoiceScanner';
+import { translateModelErrors } from '../lib/modelErrors';
 import { X, Upload, Check, Loader2, Plus, FileText, AlertTriangle } from 'lucide-react';
 import { findInvoiceDuplicates, type InvoiceDuplicate } from '../lib/duplicates';
 import { TemplatePicker, SaveAsTemplateToggle } from './TemplatePicker';
@@ -205,7 +206,7 @@ export function InvoiceForm({ onClose, onSaved, initialData }: InvoiceFormProps)
       applyOCRData(data);
     } catch (error) {
       console.error('Invoice scan error:', error);
-      setScanError(error instanceof Error ? error.message : t('invoice.failedScan'));
+      setScanError(error instanceof Error ? translateModelErrors(error.message, t) : t('invoice.failedScan'));
     } finally {
       setScanning(false);
     }

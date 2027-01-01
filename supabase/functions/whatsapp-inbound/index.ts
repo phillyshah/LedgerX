@@ -403,8 +403,7 @@ Rules:
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           model,
-          max_tokens: 500,
-          temperature: 0,
+          max_completion_tokens: 500,
           response_format: { type: "json_object" },
           messages: [
             { role: "system", content: system },
@@ -449,7 +448,7 @@ async function runMediaOCR(
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: MODEL_PRIMARY,
-        max_tokens: 300,
+        max_completion_tokens: 300,
         response_format: { type: "json_object" },
         messages: [
           {
