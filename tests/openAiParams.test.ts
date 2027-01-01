@@ -106,3 +106,22 @@ test('the starter-kit template carries the fixed call shape too', () => {
   ok(/Deno\.env\.get\("OPENAI_MODEL_PRIMARY"\)/.test(kit),
     'starter kit model is not overridable');
 });
+
+// max_completion_tokens INCLUDES reasoning tokens on reasoning-capable models.
+// Measured 2027-01-01: gpt-5.6-luna spent 88 of 142 output tokens on reasoning
+// for a plain receipt, and gpt-6-luna blew the old 200 cap entirely, returning
+// finish_reason:"length" and an EMPTY string -- billed for the reasoning, with
+// nothing to show. Caps sized for non-reasoning models are no longer safe.
+test('token caps leave room for reasoning tokens', () => {
+  const MIN = 800;
+  for (const f of fns) {
+    const caps = [...src(f).matchAll(/max_completion_tokens:\s*(\d+)/g)]
+      .map((m) => Number(m[1]));
+    ok(caps.length > 0, `${f} sets no token cap`);
+    for (const c of caps) {
+      ok(c >= MIN,
+        `${f} caps output at ${c}; under ${MIN} a reasoning model can spend the `
+        + `whole budget thinking and return an empty string`);
+    }
+  }
+});

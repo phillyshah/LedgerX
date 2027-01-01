@@ -4,8 +4,8 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 // Model selection — see extract-receipt for the full rationale. gpt-4o-mini
 // and gpt-4o shut down 2027-01-14; these are env-overridable so the next
 // swap is a secret change rather than five hand-pasted edge functions.
-const MODEL_PRIMARY = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-6-luna";
-const MODEL_FALLBACK = Deno.env.get("OPENAI_MODEL_FALLBACK") ?? "gpt-5.6-luna";
+const MODEL_PRIMARY = Deno.env.get("OPENAI_MODEL_PRIMARY") ?? "gpt-5.6-luna";
+const MODEL_FALLBACK = Deno.env.get("OPENAI_MODEL_FALLBACK") ?? "gpt-6-astra";
 const MODELS = [MODEL_PRIMARY, MODEL_FALLBACK];
 
 const corsHeaders = {
@@ -86,7 +86,7 @@ async function callOpenAI(
     body: JSON.stringify({
       model,
       // Statements can carry dozens of line items across several pages.
-      max_completion_tokens: 4000,
+      max_completion_tokens: 6000,
       response_format: { type: "json_object" },
       messages: [
         {
@@ -316,7 +316,7 @@ Deno.serve(async (req: Request) => {
 
     const imageDataUrls = images.map((img: string) => `data:${mimeFromBase64(img)};base64,${img}`);
 
-    // Try gpt-4o-mini first, fall back to gpt-4o on failure
+    // Primary first, fall back on hard failure only
     const models = MODELS;
     const errors: Record<string, string> = {};
 
